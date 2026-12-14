@@ -24,13 +24,17 @@ def request(server, message):
 
 def check(home):
     repo = home / "checkout"
-    (home / "codex").mkdir()
+    nested = repo / "src"
+    other = home / "sibling"
+    (home / "codex").mkdir(mode=0o700)
     env = {
         "HOME": str(home), "CODEX_HOME": str(home / "codex"),
         "PATH": os.environ["PATH"], "ALL_PROXY": "http://127.0.0.1:0",
     }
     installer = Path(__file__).resolve().parents[1] / "install.py"
-    subprocess.run(["git", "init", "-q", repo], cwd=home, env=env, check=True)
+    for checkout in (repo, other):
+        subprocess.run(["git", "init", "-q", checkout], cwd=home, env=env, check=True)
+    nested.mkdir()
     subprocess.run([sys.executable, installer, repo], cwd=home, env=env, check=True)
 
     client = {"name": "yu-stack-smoke", "version": "1"}
@@ -43,21 +47,27 @@ def check(home):
         try:
             request(server, {"id": 1, "method": "initialize", "params": {"clientInfo": client}})
             request(server, {"method": "initialized"})
-            listing = request(server, {"id": 2, "method": "skills/list", "params": {"cwds": [str(repo)]}})
+            paths = [str(repo), str(nested), str(other)]
+            listing = request(server, {
+                "id": 2, "method": "skills/list", "params": {"cwds": paths},
+            })
         finally:
             server.stdin.close()
             server.wait()
             timeout.cancel()
 
-    entry, = listing["data"]
-    matches = [s for s in entry["skills"] if s["name"] == "yu-stack"]
-    if entry["errors"] or len(matches) != 1:
-        raise RuntimeError(f"discovery failed: {entry['errors']}, matches={matches}")
-    skill = matches[0]
+    entries = {e["cwd"]: e for e in listing["data"]}
+    if set(entries) != set(paths):
+        raise RuntimeError("Codex did not return all requested directories")
     expected = repo / ".agents/skills/yu-stack/SKILL.md"
-    if not skill["enabled"] or skill["scope"] != "repo" or Path(skill["path"]) != expected:
-        raise RuntimeError(f"unexpected skill: {skill}")
-    print("OK: Codex lists yu-stack as an enabled repo skill")
+    for path, entry in entries.items():
+        matches = [s for s in entry["skills"] if s["name"] == "yu-stack"]
+        if entry["errors"] or len(matches) != (0 if path == str(other) else 1):
+            raise RuntimeError(f"discovery failed in {path}: {entry['errors']}, matches={matches}")
+        for skill in matches:
+            if not skill["enabled"] or skill["scope"] != "repo" or Path(skill["path"]) != expected:
+                raise RuntimeError(f"unexpected skill: {skill}")
+    print("OK: yu-stack enabled at repo root and below it, absent in sibling checkout")
 
 
 if __name__ == "__main__":
