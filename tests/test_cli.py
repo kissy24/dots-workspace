@@ -1,0 +1,123 @@
+import concurrent.futures
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "dots.py"
+
+
+class WorkspaceCLI(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "selected"
+
+    def call(self, *args, ok=True):
+        p = subprocess.run([sys.executable, str(CLI), "-w", str(self.root), *args],
+                           capture_output=True, encoding="utf-8", timeout=10)
+        if ok:
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr, "")
+        else:
+            self.assertNotEqual(p.returncode, 0)
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertEqual(p.stdout, "")
+        return p
+
+    def add(self, key, title="日本語のサンプル", *extra, **opts):
+        return self.call("add", key, "--title", title, "--accept", "初回に確認する", *extra, **opts)
+
+    def test_cli_round_trip(self):
+        self.call("init")
+        self.assertEqual(self.call("list").stdout, "(no tasks)\n")
+        self.add("sample", "ローカルで引き継ぐ", "--accept", "二度目も確認する")
+        self.assertEqual(self.call("list").stdout, "sample\tready\tローカルで引き継ぐ\n")
+        handoff = self.call("handoff", "sample").stdout
+        self.assertIn("ローカルで引き継ぐ", handoff)
+        self.assertIn("State: ready", handoff)
+        self.assertIn("- [ ] 初回に確認する\n- [ ] 二度目も確認する", handoff)
+        self.assertEqual(self.call("show", "sample").stdout, handoff)
+        record = json.loads((self.root / ".dots-workspace/task-sample.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["version"], 1)
+        self.assertEqual(record["state"], "ready")
+
+    def test_init_preserves_contents_and_refuses_reinit(self):
+        self.root.mkdir()
+        sentinel = self.root / "notes.txt"
+        sentinel.write_text("unchanged", encoding="utf-8")
+        self.call("init")
+        self.add("sample")
+        before = self.call("handoff", "sample").stdout
+        self.assertIn("already exists", self.call("init", ok=False).stderr)
+        self.assertEqual(self.call("handoff", "sample").stdout, before)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "unchanged")
+        self.assertEqual((self.root / ".dots-workspace/.gitignore").read_text(), "*\n")
+
+    def test_init_never_adopts_unrelated_store(self):
+        store = self.root / ".dots-workspace"
+        store.mkdir(parents=True)
+        self.call("init", ok=False)
+        self.assertEqual(list(store.iterdir()), [])
+
+    def test_two_writers_do_not_overwrite_each_other(self):
+        self.call("init")
+        commands = [[sys.executable, str(CLI), "-w", str(self.root), "add", "same-id",
+                     "--title", title, "--accept", "works"] for title in ["first", "second"]]
+        def run(cmd):
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=10).returncode
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(run, commands))
+        self.assertEqual(sorted(statuses), [0, 1])
+        winner = ("first", "second")[statuses.index(0)]
+        self.assertIn(f"\n{winner}\n", self.call("handoff", "same-id").stdout)
+
+    def test_explicit_workspace_and_missing_task(self):
+        p = subprocess.run([sys.executable, str(CLI), "init"], cwd=self.root.parent,
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 2)
+        self.assertFalse((self.root.parent / ".dots-workspace").exists())
+        self.call("list", ok=False)
+        self.assertFalse(self.root.exists())
+        self.call("init")
+        self.assertIn("unknown task", self.call("show", "missing", ok=False).stderr)
+
+    def test_invalid_inputs_have_no_effect(self):
+        self.call("init")
+        self.add("../escape", ok=False)
+        self.add("blank", "  ", ok=False)
+        self.add("newline", "line\nbreak", ok=False)
+        self.call("add", "empty", "--title", "ok", "--accept", " ", ok=False)
+        self.call("add", "absent", "--title", "ok", ok=False)
+        self.assertEqual(self.call("list").stdout, "(no tasks)\n")
+
+    def test_list_order(self):
+        self.call("init")
+        for key in ("ab", "a-b", "a"):
+            self.add(key)
+        self.assertEqual([line.split("\t")[0] for line in self.call("list").stdout.splitlines()],
+                         ["a", "a-b", "ab"])
+
+    def test_bad_data_is_reported_not_silently_omitted(self):
+        self.call("init")
+        self.add("one")
+        path = self.root / ".dots-workspace/task-one.json"
+        for content in ["not JSON", '{"version": 2}', '{"version": true}',
+                        '{"version": 1,"id":"two","state":"ready"}']:
+            with self.subTest(content=content):
+                path.write_text(content, encoding="utf-8")
+                self.call("list", ok=False)
+                self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_markdown_escapes_inline_markup(self):
+        self.call("init")
+        self.add("safe", "Use **bold** & <span>")
+        text = self.call("handoff", "safe").stdout
+        self.assertIn(r"\*\*bold\*\*", text)
+        self.assertIn("&lt;span&gt;", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
