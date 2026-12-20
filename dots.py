@@ -10,6 +10,8 @@ import tempfile
 
 STORE = ".dots-workspace"
 FORMAT = 1
+NEXT = {"ready": ("in_progress",), "in_progress": ("in_review",),
+        "in_review": ("in_progress", "done"), "done": ()}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
@@ -35,7 +37,7 @@ def criteria(values):
     return [line(v, "acceptance criterion") for v in values]
 
 
-def publish_json(path, value):
+def publish_json(path, value, *, replace=False):
     # The temporary file is complete before the final name appears. link() is
     # exclusive: a concurrent add can never replace an existing task.
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".draft-", delete=False,
@@ -50,7 +52,10 @@ def publish_json(path, value):
             tmp.unlink(missing_ok=True)
             raise
     try:
-        os.link(tmp, path)
+        if replace:
+            os.replace(tmp, path)
+        else:
+            os.link(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -98,9 +103,9 @@ def task_path(store, task_id):
 def load_task(path):
     obj = read_json(path)
     task_id = check_id(obj.get("id"))
-    if path != task_path(path.parent, task_id) or obj.get("state") != "ready":
+    if path != task_path(path.parent, task_id) or obj.get("state") not in tuple(NEXT):
         raise WorkspaceError(f"invalid task identity or state: {path.name}")
-    return {"id": task_id, "state": "ready", "title": line(obj.get("title"), "title"),
+    return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
             "acceptance": criteria(obj.get("acceptance"))}
 
 
@@ -124,11 +129,30 @@ def run(args):
     if args.command == "list":
         tasks = [load_task(p) for p in store.iterdir()
                  if p.name.startswith("task-") and p.suffix == ".json"]
+        if args.state is not None:
+            tasks = [t for t in tasks if t["state"] == args.state]
         tasks.sort(key=lambda t: t["id"])
         return "\n".join(f"{t['id']}\t{t['state']}\t{t['title']}" for t in tasks) or "(no tasks)"
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
+    if args.command == "transition":
+        # Lock a stable name, not the JSON inode which is replaced on write.
+        lock = store / f".transition-{args.id}.lock"
+        try:
+            lock.mkdir()
+        except FileExistsError:
+            raise WorkspaceError(f"task busy: {args.id}; retry later") from None
+        try:
+            task = load_task(path)
+            old = task["state"]
+            if args.state not in NEXT[old]:
+                raise WorkspaceError(f"invalid transition: {old} -> {args.state}")
+            task["state"] = args.state
+            publish_json(path, task, replace=True)
+        finally:
+            lock.rmdir()
+        return f"{args.id}: {old} -> {args.state}"
     task = load_task(path)
     return "\n".join([f"# Handoff: {task['id']}", "", md(task["title"]), "",
                       f"State: {task['state']}", "", "## Acceptance criteria",
@@ -146,7 +170,11 @@ def main():
     add.add_argument("--title", required=True)
     add.add_argument("--accept", metavar="CRITERION", action="append", required=True,
                      help="acceptance criterion (repeatable)")
-    commands.add_parser("list", help="list ID, state and title in ID order")
+    listing = commands.add_parser("list", help="list ID, state and title in ID order")
+    listing.add_argument("--state", choices=NEXT, help="only include this state")
+    move = commands.add_parser("transition", help="move one task to its next state")
+    move.add_argument("id", metavar="ID")
+    move.add_argument("state", choices=NEXT)
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
     args = p.parse_args()

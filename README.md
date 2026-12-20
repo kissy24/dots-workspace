@@ -19,10 +19,20 @@ python3 dots.py -w "$WS" handoff empty-list
 
 データは指定ディレクトリの `.dots-workspace/` にバージョン付き JSON として保存します。**公開リポジトリに実際の業務情報・個人のメモをコミットしないでください。** ローカルの Git 管理外ディレクトリを推奨します。
 
+## 状態を進める
+
+`python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で
+`in_review`、`done` と進めます。差し戻しは `in_review` → `in_progress`。
+状態の飛び越しと完了後の変更はできません。レビュー待ちは
+`python3 dots.py -w "$WS" list --state in_review` で確認できます。
+
+同じタスクの同時変更は再試行が必要なことがあります。異常終了後も busy が続く場合のみ、
+対象の更新プロセスがないことを確認してから、保存先の空の `.transition-ID.lock` ディレクトリを外してください。
+
 ## 開発
 
 ```sh
 python3 -B -m unittest discover -s tests -v
 ```
 
-次の候補：着手・レビュー・完了の状態遷移、検証結果を添えた引き継ぎ。まずは作成と読み取りの互換性を維持します。
+次の候補：検証結果を添えた引き継ぎ。まずは作成と読み取りの互換性を維持します。

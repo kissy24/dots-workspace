@@ -93,6 +93,42 @@ class WorkspaceCLI(unittest.TestCase):
         self.call("add", "absent", "--title", "ok", ok=False)
         self.assertEqual(self.call("list").stdout, "(no tasks)\n")
 
+    def test_state_journey_rework_and_filter(self):
+        self.call("init")
+        self.add("sample")
+        self.add("other")
+        for state in ("in_progress", "in_review", "in_progress", "in_review", "done"):
+            self.call("transition", "sample", state)
+            self.assertIn(f"State: {state}", self.call("handoff", "sample").stdout)
+            self.assertEqual(self.call("list", "--state", state).stdout.split("\t")[:2],
+                             ["sample", state])
+        self.assertEqual(self.call("list", "--state", "in_review").stdout, "(no tasks)\n")
+        self.assertEqual(len(self.call("list").stdout.splitlines()), 2)
+
+    def test_rejected_states_leave_original_bytes(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        for origin, denied in (("ready", ("done", "in_review", "ready", "bad")),
+                               ("in_progress", ("ready", "done")),
+                               ("in_review", ("ready",)), ("done", ("in_progress", "in_review"))):
+            if origin != "ready":
+                self.call("transition", "sample", origin)
+            before = path.read_bytes()
+            for target in denied:
+                self.call("transition", "sample", target, ok=False)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_competing_transitions_only_succeed_once(self):
+        self.call("init")
+        self.add("same")
+        cmd = [sys.executable, str(CLI), "-w", str(self.root), "transition", "same", "in_progress"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: subprocess.run(cmd, capture_output=True,
+                                                              timeout=10).returncode, range(4)))
+        self.assertEqual(sorted(results), [0, 1, 1, 1])
+        self.assertIn("State: in_progress", self.call("show", "same").stdout)
+
     def test_list_order(self):
         self.call("init")
         for key in ("ab", "a-b", "a"):
