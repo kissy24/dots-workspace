@@ -29,10 +29,17 @@ python3 dots.py -w "$WS" handoff empty-list
 同じタスクの同時変更は再試行が必要なことがあります。異常終了後も busy が続く場合のみ、
 対象の更新プロセスがないことを確認してから、保存先の空の `.transition-ID.lock` ディレクトリを外してください。
 
+## 検証結果を引き継ぐ
+
+`python3 dots.py -w "$WS" evidence empty-list --result pass --summary "空一覧の表示を確認"`
+で手動の検証記録を追加します。結果は `pass` / `fail` / `not-run`。
+`handoff` にUTC時刻と追加順で表示します。コマンド実行や結果の自動判定はしません。
+1件は1行1000文字以内、1タスク100件までです。状態は変更しません。
+
 ## 開発
 
 ```sh
 python3 -B -m unittest discover -s tests -v
 ```
 
-次の候補：検証結果を添えた引き継ぎ。まずは作成と読み取りの互換性を維持します。
+次の候補：受け入れ条件と検証記録の対応付け。まずは作成と読み取りの互換性を維持します。

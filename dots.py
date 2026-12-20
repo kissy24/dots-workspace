@@ -1,6 +1,7 @@
 """Local task handoffs; run with python3 dots.py --help (Python 3.10+)."""
 
 import argparse
+from datetime import datetime, timezone
 import html
 import json
 import os
@@ -10,6 +11,9 @@ import tempfile
 
 STORE = ".dots-workspace"
 FORMAT = 1
+RESULTS = ("pass", "fail", "not-run")
+MAX_EVIDENCE = 100
+MAX_SUMMARY = 1000
 NEXT = {"ready": ("in_progress",), "in_progress": ("in_review",),
         "in_review": ("in_progress", "done"), "done": ()}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -100,11 +104,35 @@ def task_path(store, task_id):
     return store / f"task-{check_id(task_id)}.json"
 
 
+def summary(text):
+    text = line(text, "summary")
+    if len(text) > MAX_SUMMARY:
+        raise WorkspaceError(f"summary exceeds {MAX_SUMMARY} characters")
+    return text
+
+
+def check_evidence(entries):
+    if not isinstance(entries, list) or len(entries) > MAX_EVIDENCE:
+        raise WorkspaceError("invalid evidence list")
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("result") not in RESULTS:
+            raise WorkspaceError("invalid evidence record")
+        stamp = line(entry.get("at"), "timestamp")
+        try:
+            if not stamp.endswith("Z"):
+                raise ValueError
+            datetime.fromisoformat(stamp[:-1] + "+00:00")
+        except ValueError:
+            raise WorkspaceError("invalid evidence timestamp") from None
+        summary(entry.get("summary"))
+
+
 def load_task(path):
     obj = read_json(path)
     task_id = check_id(obj.get("id"))
     if path != task_path(path.parent, task_id) or obj.get("state") not in tuple(NEXT):
         raise WorkspaceError(f"invalid task identity or state: {path.name}")
+    check_evidence(obj.get("evidence", []))
     return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
             "acceptance": criteria(obj.get("acceptance"))}
 
@@ -136,7 +164,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command == "transition":
+    if args.command in ("transition", "evidence"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -145,18 +173,31 @@ def run(args):
             raise WorkspaceError(f"task busy: {args.id}; retry later") from None
         try:
             task = load_task(path)
-            old = task["state"]
-            if args.state not in NEXT[old]:
-                raise WorkspaceError(f"invalid transition: {old} -> {args.state}")
-            task["state"] = args.state
+            if args.command == "evidence":
+                entries = task.setdefault("evidence", [])
+                if len(entries) >= MAX_EVIDENCE:
+                    raise WorkspaceError(f"limit of {MAX_EVIDENCE} evidence records reached")
+                entries.append({"result": args.result, "summary": summary(args.summary),
+                                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                message = f"evidence recorded: {args.id}"
+            else:
+                old = task["state"]
+                if args.state not in NEXT[old]:
+                    raise WorkspaceError(f"invalid transition: {old} -> {args.state}")
+                task["state"] = args.state
+                message = f"{args.id}: {old} -> {args.state}"
             publish_json(path, task, replace=True)
         finally:
             lock.rmdir()
-        return f"{args.id}: {old} -> {args.state}"
+        return message
     task = load_task(path)
-    return "\n".join([f"# Handoff: {task['id']}", "", md(task["title"]), "",
+    parts = [f"# Handoff: {task['id']}", "", md(task["title"]), "",
                       f"State: {task['state']}", "", "## Acceptance criteria",
-                      *(f"- [ ] {md(c)}" for c in task["acceptance"])])
+                      *(f"- [ ] {md(c)}" for c in task["acceptance"])]
+    if task.get("evidence"):
+        parts.extend(["", "## Verification (user-recorded)"])
+        parts.extend(f"- {e['at']} [{e['result']}]: {md(e['summary'])}" for e in task["evidence"])
+    return "\n".join(parts)
 
 
 def main():
@@ -175,6 +216,10 @@ def main():
     move = commands.add_parser("transition", help="move one task to its next state")
     move.add_argument("id", metavar="ID")
     move.add_argument("state", choices=NEXT)
+    evidence = commands.add_parser("evidence", help="record a verification result without running checks")
+    evidence.add_argument("id", metavar="ID")
+    evidence.add_argument("--result", required=True, choices=RESULTS)
+    evidence.add_argument("--summary", required=True, help="short single-line verification note")
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
     args = p.parse_args()

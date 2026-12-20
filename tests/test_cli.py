@@ -129,6 +129,50 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertEqual(sorted(results), [0, 1, 1, 1])
         self.assertIn("State: in_progress", self.call("show", "same").stdout)
 
+    def test_evidence_accumulates_without_changing_state(self):
+        self.call("init")
+        self.add("case")
+        original = self.call("show", "case").stdout
+        self.assertNotIn("Verification", original)
+        self.call("evidence", "case", "--result", "not-run", "--summary", "No browser")
+        self.call("transition", "case", "in_progress")
+        self.call("evidence", "case", "--result", "pass", "--summary", "<ok>")
+        self.call("evidence", "case", "--result", "fail", "--summary", "Manual check")
+        text = self.call("handoff", "case").stdout
+        self.assertTrue(text.startswith(original.replace("State: ready", "State: in_progress")))
+        self.assertIn("## Verification (user-recorded)", text)
+        self.assertEqual([row.split("Z ", 1)[1] for row in text.splitlines() if "Z [" in row],
+                         ["[not-run]: No browser", "[pass]: &lt;ok&gt;", "[fail]: Manual check"])
+        self.assertRegex(text, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z")
+
+    def test_evidence_rejections_leave_task_intact(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        before = path.read_bytes()
+        for arguments in [("--result", "bad", "--summary", "ok"), ("--result", "pass"),
+                          ("--result", "pass", "--summary", "  "),
+                          ("--result", "pass", "--summary", "x" * 1001)]:
+            self.call("evidence", "case", *arguments, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        self.call("evidence", "missing", "--result", "pass", "--summary", "ok", ok=False)
+        # Simulate another mutation holding the transition lock.
+        (path.parent / ".transition-case.lock").mkdir()
+        result = self.call("evidence", "case", "--result", "fail", "--summary", "later", ok=False)
+        self.assertIn("busy", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_corrupt_evidence_does_not_get_rewritten(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        obj = json.loads(path.read_bytes())
+        obj["evidence"] = [{"result": "pass", "summary": "ok", "at": "invalid"}]
+        path.write_text(json.dumps(obj))
+        before = path.read_bytes()
+        self.call("transition", "case", "in_progress", ok=False)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_list_order(self):
         self.call("init")
         for key in ("ab", "a-b", "a"):
