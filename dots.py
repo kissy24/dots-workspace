@@ -217,10 +217,20 @@ def run(args):
     task = load_task(path)
     evidence = task.get("evidence", [])
     latest = {e["criterion"]: e["result"] for e in evidence if "criterion" in e}
+    rows = [(n, criterion, latest.get(n, "unverified"))
+            for n, criterion in enumerate(task["acceptance"], 1)]
+    if args.command == "checklist":
+        counts = dict.fromkeys((*RESULTS, "unverified"), 0)
+        lines = []
+        for n, criterion, result in rows:
+            counts[result] += 1
+            lines.append(f"#{n} [{result}] {criterion}")
+        lines.append("Total: " + ", ".join(f"{key}={n}" for key, n in counts.items()))
+        return "\n".join(lines)
     parts = [f"# Handoff: {task['id']}", "", md(task["title"]), "",
              f"State: {task['state']}", "", "## Acceptance criteria"]
-    for number, criterion in enumerate(task["acceptance"], 1):
-        status = f" ({latest.get(number, 'unverified')})" if latest else ""
+    for number, criterion, result in rows:
+        status = f" ({result})" if latest else ""
         parts.append(f"- #{number}{status}: {md(criterion)}")
     if evidence:
         parts.extend(["", "## Verification (user-recorded)"])
@@ -262,6 +272,8 @@ def main():
     review.add_argument("--summary", required=True, help="short single-line review note")
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
+    checklist = commands.add_parser("checklist", help="summarize user-recorded results per criterion (read-only)")
+    checklist.add_argument("id", metavar="ID")
     args = p.parse_args()
     try:
         output = run(args)

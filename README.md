@@ -38,6 +38,9 @@ python3 dots.py -w "$WS" handoff empty-list
 紐付けた条件には最新の手動結果、記録がない条件には `unverified` を表示します。番号なしの記録はタスク全体の参考情報で、条件の合否には影響しません。
 1件は1行1000文字以内、1タスク100件までです。状態は変更しません。
 
+レビュー前に `python3 dots.py -w "$WS" checklist empty-list` を実行すると、各条件の最新結果と件数だけを確認できます。
+記録なしは `unverified`、未実施と記録したものは `not-run` です。これは読み取り専用の一覧で、失敗や未確認があっても終了コードは0。承認の判定や状態変更はしません。
+
 ## レビューの判断を記録する
 
 `python3 dots.py -w "$WS" review empty-list --decision approve --summary "修正とテストを確認"`

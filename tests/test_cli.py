@@ -30,6 +30,32 @@ class WorkspaceCLI(unittest.TestCase):
     def add(self, key, title="日本語のサンプル", *extra, **opts):
         return self.call("add", key, "--title", title, "--accept", "初回に確認する", *extra, **opts)
 
+    def test_checklist_is_read_only_and_latest_linked_result_wins(self):
+        self.call("init")
+        self.add("sample", "task", "--accept", "2nd", "--accept", "3rd", "--accept", "4th")
+        task = self.root / ".dots-workspace/task-sample.json"
+        before = task.read_bytes()
+        self.assertIn("Total: pass=0, fail=0, not-run=0, unverified=4",
+                      self.call("checklist", "sample").stdout)
+        self.assertEqual(task.read_bytes(), before)
+        for result, n in [("fail", "1"), ("pass", "1"), ("fail", "2"), ("not-run", "3"), ("pass", None)]:
+            self.call("evidence", "sample", "--result", result, "--summary", "manual",
+                      *(("--criterion", n) if n else ()))
+        before = task.read_bytes()
+        self.assertEqual(self.call("checklist", "sample").stdout.splitlines(), [
+            "#1 [pass] 初回に確認する", "#2 [fail] 2nd", "#3 [not-run] 3rd",
+            "#4 [unverified] 4th", "Total: pass=1, fail=1, not-run=1, unverified=1"])
+        self.assertEqual(task.read_bytes(), before)
+
+    def test_checklist_rejects_unknown_and_corrupt_tasks(self):
+        self.call("init")
+        self.call("checklist", "unknown", ok=False)
+        self.add("sample")
+        task = self.root / ".dots-workspace/task-sample.json"
+        task.write_bytes(b"{bad")
+        self.call("checklist", "sample", ok=False)
+        self.assertEqual(task.read_bytes(), b"{bad")
+
     def test_cli_round_trip(self):
         self.call("init")
         self.assertEqual(self.call("list").stdout, "(no tasks)\n")
