@@ -30,6 +30,12 @@ def check_id(value):
     return value
 
 
+def revision(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})", value):
+        raise WorkspaceError("revision must be a full 40- or 64-character hexadecimal Git object ID")
+    return value.lower()
+
+
 def line(value, label):
     if not isinstance(value, str) or not value.strip() or not value.isprintable():
         raise WorkspaceError(f"{label} must be a nonempty, printable single line")
@@ -145,6 +151,13 @@ def load_task(path):
         if "criterion" in entry:
             check_criterion(entry["criterion"], acceptance)
     check_records(obj.get("reviews", []), "review", "decision", DECISIONS)
+    if "revision" in obj:
+        if obj["state"] not in ("in_review", "done"):
+            raise WorkspaceError("submitted revision requires an in_review or done task")
+        obj["revision"] = revision(obj["revision"])
+    for entry in obj.get("reviews", []):
+        if "revision" in entry:
+            entry["revision"] = revision(entry["revision"])
     return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
             "acceptance": acceptance}
 
@@ -224,14 +237,22 @@ def run(args):
                     raise WorkspaceError(f"limit of {MAX_RECORDS} review records reached")
                 entries.append({"decision": args.decision, "summary": summary(args.summary),
                                 "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                if "revision" in task:
+                    entries[-1]["revision"] = task["revision"]
                 task["state"] = DECISIONS[args.decision]
                 message = f"{args.id}: {args.decision} -> {task['state']}"
             else:
                 old = task["state"]
                 if args.state not in NEXT[old]:
                     raise WorkspaceError(f"invalid transition: {old} -> {args.state}")
+                if args.revision is not None:
+                    if args.state != "in_review":
+                        raise WorkspaceError("--revision is only valid when submitting to in_review")
+                    task["revision"] = revision(args.revision)
                 task["state"] = args.state
                 message = f"{args.id}: {old} -> {args.state}"
+            if args.command in ("transition", "review") and task["state"] == "in_progress":
+                task.pop("revision", None)
             publish_json(path, task, replace=True)
         finally:
             lock.rmdir()
@@ -246,7 +267,10 @@ def run(args):
         return "\n".join(lines)
     linked = any("criterion" in e for e in evidence)
     parts = [f"# Handoff: {task['id']}", "", md(task["title"]), "",
-             f"State: {task['state']}", "", "## Acceptance criteria"]
+             f"State: {task['state']}"]
+    if "revision" in task:
+        parts.append(f"Submitted revision: `{task['revision']}`")
+    parts.extend(["", "## Acceptance criteria"])
     for number, criterion, result in rows:
         status = f" ({result})" if linked else ""
         parts.append(f"- #{number}{status}: {md(criterion)}")
@@ -258,7 +282,9 @@ def run(args):
             parts.append(f"- {e['at']} [{e['result']}]{label}: {md(e['summary'])}")
     if task.get("reviews"):
         parts.extend(["", "## Review decisions (user-recorded)"])
-        parts.extend(f"- {r['at']} [{r['decision']}]: {md(r['summary'])}" for r in task["reviews"])
+        for r in task["reviews"]:
+            target = f" (revision `{r['revision']}`)" if "revision" in r else ""
+            parts.append(f"- {r['at']} [{r['decision']}]{target}: {md(r['summary'])}")
     return "\n".join(parts)
 
 
@@ -279,6 +305,8 @@ def main():
     move = commands.add_parser("transition", help="move one task to its next state")
     move.add_argument("id", metavar="ID")
     move.add_argument("state", choices=NEXT)
+    move.add_argument("--revision", metavar="COMMIT",
+                      help="in_review only: label this submission with a full 40/64-digit hex Git ID (not verified)")
     evidence = commands.add_parser("evidence", help="record a verification result without running checks")
     evidence.add_argument("id", metavar="ID")
     evidence.add_argument("--result", required=True, choices=RESULTS)

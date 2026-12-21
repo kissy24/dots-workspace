@@ -294,6 +294,72 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertEqual([row.split("Z ", 1)[1] for row in reviews.strip().splitlines()],
                          ["[request-changes]: fix &lt;x&gt;", "[approve]: verified"])
 
+    def test_revisions_label_decisions_not_evidence_or_subsequent_submissions(self):
+        self.call("init")
+        self.add("case")
+        self.call("evidence", "case", "--result", "pass", "--criterion", "1", "--summary", "manual")
+        path = self.root / ".dots-workspace/task-case.json"
+        evidence = json.loads(path.read_bytes())["evidence"]
+        checklist = self.call("checklist", "case").stdout
+        self.call("transition", "case", "in_progress")
+        first, last = "aB" * 20, "cD" * 32
+        for supplied, decision in [(first, "request-changes"), (None, "request-changes"), (last, "approve")]:
+            options = ("--revision", supplied) if supplied else ()
+            self.call("transition", "case", "in_review", *options)
+            handoff = self.call("show", "case").stdout
+            if supplied:
+                self.assertIn(f"Submitted revision: `{supplied.lower()}`", handoff)
+            else:
+                self.assertNotIn("Submitted revision:", handoff)
+            self.call("review", "case", "--decision", decision, "--summary", "manual")
+            obj = json.loads(path.read_bytes())
+            self.assertEqual(obj["evidence"], evidence)
+            self.assertEqual(self.call("checklist", "case").stdout, checklist)
+            if decision == "request-changes":
+                self.assertNotIn("revision", obj)
+                self.assertNotIn("Submitted revision:", self.call("handoff", "case").stdout)
+        self.assertEqual(obj["revision"], last.lower())
+        self.assertEqual([r.get("revision") for r in obj["reviews"]], [first.lower(), None, last.lower()])
+        handoff = self.call("handoff", "case").stdout
+        self.assertIn(f"State: done\nSubmitted revision: `{last.lower()}`", handoff)
+        history = handoff.split("## Review decisions (user-recorded)\n")[1].splitlines()
+        self.assertIn(f"[request-changes] (revision `{first.lower()}`)", history[0])
+        self.assertIn("[request-changes]: manual", history[1])
+        self.assertIn(f"[approve] (revision `{last.lower()}`)", history[2])
+
+    def test_legacy_transitions_clear_on_return_keep_on_completion(self):
+        self.call("init")
+        self.add("case")
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review", "--revision", "a" * 40)
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review")
+        self.assertNotIn("revision", self.call("handoff", "case").stdout)
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review", "--revision", "b" * 40)
+        self.call("transition", "case", "done")
+        handoff = self.call("handoff", "case").stdout
+        self.assertIn(f"Submitted revision: `{'b' * 40}`", handoff)
+        self.assertNotIn("Review decisions", handoff)
+
+    def test_invalid_revision_does_not_change_task(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        good = "A" * 40
+        def reject(target, value):
+            before = path.read_bytes()
+            self.call("transition", "case", target, "--revision", value, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        reject("in_progress", good)
+        self.call("transition", "case", "in_progress")
+        for bad in ("", "abc1234", "0"*41, "0"*63, "1"*65, "Ｇ"*40, "1"*39+"g", good+"\n"):
+            with self.subTest(bad=bad):
+                reject("in_review", bad)
+        self.call("transition", "case", "in_review", "--revision", good)
+        for target in ("in_progress", "done"):
+            reject(target, good)
+
     def test_review_rejections_leave_file_unchanged(self):
         self.call("init")
         self.add("case")
