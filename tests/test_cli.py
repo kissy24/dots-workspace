@@ -38,7 +38,7 @@ class WorkspaceCLI(unittest.TestCase):
         handoff = self.call("handoff", "sample").stdout
         self.assertIn("ローカルで引き継ぐ", handoff)
         self.assertIn("State: ready", handoff)
-        self.assertIn("- [ ] 初回に確認する\n- [ ] 二度目も確認する", handoff)
+        self.assertIn("- #1: 初回に確認する\n- #2: 二度目も確認する", handoff)
         self.assertEqual(self.call("show", "sample").stdout, handoff)
         record = json.loads((self.root / ".dots-workspace/task-sample.json").read_text(encoding="utf-8"))
         self.assertEqual(record["version"], 1)
@@ -144,6 +144,39 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertEqual([row.split("Z ", 1)[1] for row in text.splitlines() if "Z [" in row],
                          ["[not-run]: No browser", "[pass]: &lt;ok&gt;", "[fail]: Manual check"])
         self.assertRegex(text, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z")
+
+    def test_criterion_history_and_latest(self):
+        self.call("init")
+        self.add("case", "example", "--accept", "B", "--accept", "C")
+        for number, result, note in [(1, "fail", "first"), (None, "pass", "general"),
+                                     (2, "not-run", "later"), (1, "pass", "fixed")]:
+            args = ("--criterion", str(number)) if number is not None else ()
+            self.call("evidence", "case", "--result", result, "--summary", note, *args)
+        output = self.call("handoff", "case").stdout
+        for summary in ("#1 (pass):", "#2 (not-run):", "#3 (unverified):"):
+            self.assertIn(summary, output)
+        self.assertEqual([row.split("Z ", 1)[1] for row in output.splitlines() if "Z [" in row],
+                         ["[fail] (criterion #1): first", "[pass] (task-wide): general",
+                          "[not-run] (criterion #2): later", "[pass] (criterion #1): fixed"])
+        self.assertIn("State: ready", output)
+
+    def test_invalid_criterion_never_persisted(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        before = path.read_bytes()
+        for value in ("0", "-1", "2", "oops", "1.2"):
+            self.call("evidence", "case", "--result", "pass", "--summary", "ok",
+                      "--criterion", value, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        obj = json.loads(before)
+        for invalid in (True, None, 2, "1"):
+            obj["evidence"] = [{"result": "pass", "summary": "ok",
+                                "at": "2026-01-01T00:00:00Z", "criterion": invalid}]
+            path.write_text(json.dumps(obj))
+            corrupt = path.read_bytes()
+            self.call("transition", "case", "in_progress", ok=False)
+            self.assertEqual(path.read_bytes(), corrupt)
 
     def test_evidence_rejections_leave_task_intact(self):
         self.call("init")

@@ -34,6 +34,8 @@ python3 dots.py -w "$WS" handoff empty-list
 `python3 dots.py -w "$WS" evidence empty-list --result pass --summary "空一覧の表示を確認"`
 で手動の検証記録を追加します。結果は `pass` / `fail` / `not-run`。
 `handoff` にUTC時刻と追加順で表示します。コマンド実行や結果の自動判定はしません。
+受け入れ条件ごとに記録するには、たとえば上のコマンドに `--criterion 1` を追加します。番号は `handoff` の表示順（1始まり）です。
+紐付けた条件には最新の手動結果、記録がない条件には `unverified` を表示します。番号なしの記録はタスク全体の参考情報で、条件の合否には影響しません。
 1件は1行1000文字以内、1タスク100件までです。状態は変更しません。
 
 ## レビューの判断を記録する
@@ -48,5 +50,3 @@ python3 dots.py -w "$WS" handoff empty-list
 ```sh
 python3 -B -m unittest discover -s tests -v
 ```
-
-次の候補：受け入れ条件と検証記録の対応付け。まずは作成と読み取りの互換性を維持します。

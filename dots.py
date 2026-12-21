@@ -128,15 +128,25 @@ def check_records(entries, kind, field, choices):
         summary(entry.get("summary"))
 
 
+def check_criterion(number, acceptance):
+    if type(number) is not int or not 1 <= number <= len(acceptance):
+        raise WorkspaceError(f"criterion must be an integer between 1 and {len(acceptance)}")
+    return number
+
+
 def load_task(path):
     obj = read_json(path)
     task_id = check_id(obj.get("id"))
     if path != task_path(path.parent, task_id) or obj.get("state") not in tuple(NEXT):
         raise WorkspaceError(f"invalid task identity or state: {path.name}")
     check_records(obj.get("evidence", []), "evidence", "result", RESULTS)
+    acceptance = criteria(obj.get("acceptance"))
+    for entry in obj.get("evidence", []):
+        if "criterion" in entry:
+            check_criterion(entry["criterion"], acceptance)
     check_records(obj.get("reviews", []), "review", "decision", DECISIONS)
     return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
-            "acceptance": criteria(obj.get("acceptance"))}
+            "acceptance": acceptance}
 
 
 def md(text):
@@ -181,6 +191,8 @@ def run(args):
                     raise WorkspaceError(f"limit of {MAX_RECORDS} evidence records reached")
                 entries.append({"result": args.result, "summary": summary(args.summary),
                                 "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                if args.criterion is not None:
+                    entries[-1]["criterion"] = check_criterion(args.criterion, task["acceptance"])
                 message = f"evidence recorded: {args.id}"
             elif args.command == "review":
                 if task["state"] != "in_review":
@@ -203,12 +215,19 @@ def run(args):
             lock.rmdir()
         return message
     task = load_task(path)
+    evidence = task.get("evidence", [])
+    latest = {e["criterion"]: e["result"] for e in evidence if "criterion" in e}
     parts = [f"# Handoff: {task['id']}", "", md(task["title"]), "",
-                      f"State: {task['state']}", "", "## Acceptance criteria",
-                      *(f"- [ ] {md(c)}" for c in task["acceptance"])]
-    if task.get("evidence"):
+             f"State: {task['state']}", "", "## Acceptance criteria"]
+    for number, criterion in enumerate(task["acceptance"], 1):
+        status = f" ({latest.get(number, 'unverified')})" if latest else ""
+        parts.append(f"- #{number}{status}: {md(criterion)}")
+    if evidence:
         parts.extend(["", "## Verification (user-recorded)"])
-        parts.extend(f"- {e['at']} [{e['result']}]: {md(e['summary'])}" for e in task["evidence"])
+        for e in evidence:
+            scope = (f"criterion #{e['criterion']}" if "criterion" in e else "task-wide") if latest else ""
+            label = f" ({scope})" if scope else ""
+            parts.append(f"- {e['at']} [{e['result']}]{label}: {md(e['summary'])}")
     if task.get("reviews"):
         parts.extend(["", "## Review decisions (user-recorded)"])
         parts.extend(f"- {r['at']} [{r['decision']}]: {md(r['summary'])}" for r in task["reviews"])
@@ -234,6 +253,8 @@ def main():
     evidence = commands.add_parser("evidence", help="record a verification result without running checks")
     evidence.add_argument("id", metavar="ID")
     evidence.add_argument("--result", required=True, choices=RESULTS)
+    evidence.add_argument("--criterion", type=int, metavar="N",
+                          help="link to one acceptance criterion by its one-based number")
     evidence.add_argument("--summary", required=True, help="short single-line verification note")
     review = commands.add_parser("review", help="record a decision and complete or return a task in review")
     review.add_argument("id", metavar="ID")
