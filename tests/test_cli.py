@@ -294,7 +294,7 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertEqual([row.split("Z ", 1)[1] for row in reviews.strip().splitlines()],
                          ["[request-changes]: fix &lt;x&gt;", "[approve]: verified"])
 
-    def test_revisions_label_decisions_not_evidence_or_subsequent_submissions(self):
+    def test_submission_does_not_relabel_evidence_or_subsequent_submissions(self):
         self.call("init")
         self.add("case")
         self.call("evidence", "case", "--result", "pass", "--criterion", "1", "--summary", "manual")
@@ -314,8 +314,10 @@ class WorkspaceCLI(unittest.TestCase):
             self.call("review", "case", "--decision", decision, "--summary", "manual")
             obj = json.loads(path.read_bytes())
             self.assertEqual(obj["evidence"], evidence)
-            self.assertEqual(self.call("checklist", "case").stdout, checklist)
+            if decision == "approve":
+                self.assertIn("#1 [unverified]", self.call("checklist", "case").stdout)
             if decision == "request-changes":
+                self.assertEqual(self.call("checklist", "case").stdout, checklist)
                 self.assertNotIn("revision", obj)
                 self.assertNotIn("Submitted revision:", self.call("handoff", "case").stdout)
         self.assertEqual(obj["revision"], last.lower())
@@ -326,6 +328,65 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertIn(f"[request-changes] (revision `{first.lower()}`)", history[0])
         self.assertIn("[request-changes]: manual", history[1])
         self.assertIn(f"[approve] (revision `{last.lower()}`)", history[2])
+
+    def test_evidence_tracks_exact_submission_across_rework(self):
+        self.call("init")
+        self.add("case")
+        self.call("transition", "case", "in_progress")
+        a, b = "aB" * 20, "cD" * 32
+        def record(result, note, rev=None, linked=True):
+            self.call("evidence", "case", "--result", result, "--summary", note,
+                      *(("--criterion", "1") if linked else ()),
+                      *(("--revision", rev) if rev else ()))
+        def check(result):
+            self.assertIn(f"#1 [{result}]", self.call("checklist", "case").stdout)
+            self.assertIn(f"#1 ({result}):", self.call("handoff", "case").stdout)
+            counts = [int(result == k) for k in ("pass", "fail", "not-run", "unverified")]
+            self.assertIn("pass={}/1 fail={} not-run={} unverified={}".format(*counts),
+                          self.call("queue").stdout)
+
+        record("fail", "unlabelled")
+        record("pass", "tested A", a)
+        self.call("transition", "case", "in_review")
+        check("fail")
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review", "--revision", a.lower())
+        check("pass")
+        self.call("review", "case", "--decision", "request-changes", "--summary", "rework")
+        self.call("transition", "case", "in_review", "--revision", b.lower())
+        record("pass", "general B", b, linked=False)
+        check("unverified")
+        record("not-run", "pending B", b)
+        check("not-run")
+        record("pass", "tested B", b)
+        record("fail", "rechecked A", a)
+        check("pass")
+        history = self.call("handoff", "case").stdout.split("## Verification (user-recorded)")[1]
+        for note, rev in [("tested A", a), ("general B", b), ("pending B", b),
+                          ("tested B", b), ("rechecked A", a)]:
+            self.assertIn(f"(revision `{rev.lower()}`): {note}", history)
+        self.assertIn("[fail] (criterion #1): unlabelled", history)
+        path = self.root / ".dots-workspace/task-case.json"
+        self.assertEqual([e.get("revision") for e in json.loads(path.read_bytes())["evidence"]],
+                         [None, a.lower(), b.lower(), b.lower(), b.lower(), a.lower()])
+
+    def test_invalid_evidence_revision_is_never_persisted_or_aggregated(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = path.read_bytes()
+        args = ("evidence", "sample", "--result", "pass", "--summary", "manual")
+        for bad in ("", "deadbee", "0" * 41, "1" * 63, "Ａ" * 40):
+            self.assertIn("revision", self.call(*args, "--revision", bad, ok=False).stderr)
+            self.assertEqual(path.read_bytes(), before)
+        self.call(*args, "--criterion", "1", "--revision", "0" * 40)
+        obj = json.loads(path.read_bytes())
+        obj["evidence"][0]["revision"] = None
+        path.write_text(json.dumps(obj))
+        corrupt = path.read_bytes()
+        for command in [("queue",), ("checklist", "sample"), ("handoff", "sample"), args]:
+            self.assertIn("revision", self.call(*command, ok=False).stderr)
+            self.assertEqual(path.read_bytes(), corrupt)
 
     def test_legacy_transitions_clear_on_return_keep_on_completion(self):
         self.call("init")

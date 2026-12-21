@@ -132,6 +132,8 @@ def check_records(entries, kind, field, choices):
         except ValueError:
             raise WorkspaceError(f"invalid {kind} timestamp") from None
         summary(entry.get("summary"))
+        if "revision" in entry:
+            entry["revision"] = revision(entry["revision"])
 
 
 def check_criterion(number, acceptance):
@@ -155,9 +157,6 @@ def load_task(path):
         if obj["state"] not in ("in_review", "done"):
             raise WorkspaceError("submitted revision requires an in_review or done task")
         obj["revision"] = revision(obj["revision"])
-    for entry in obj.get("reviews", []):
-        if "revision" in entry:
-            entry["revision"] = revision(entry["revision"])
     return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
             "acceptance": acceptance}
 
@@ -168,7 +167,9 @@ def md(text):
 
 
 def criterion_rows(task):
-    latest = {e["criterion"]: e["result"] for e in task.get("evidence", []) if "criterion" in e}
+    submitted = task.get("revision")
+    latest = {e["criterion"]: e["result"] for e in task.get("evidence", [])
+              if "criterion" in e and e.get("revision") == submitted}
     return [(n, criterion, latest.get(n, "unverified"))
             for n, criterion in enumerate(task["acceptance"], 1)]
 
@@ -228,6 +229,8 @@ def run(args):
                                 "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
                 if args.criterion is not None:
                     entries[-1]["criterion"] = check_criterion(args.criterion, task["acceptance"])
+                if args.revision is not None:
+                    entries[-1]["revision"] = revision(args.revision)
                 message = f"evidence recorded: {args.id}"
             elif args.command == "review":
                 if task["state"] != "in_review":
@@ -272,14 +275,15 @@ def run(args):
         parts.append(f"Submitted revision: `{task['revision']}`")
     parts.extend(["", "## Acceptance criteria"])
     for number, criterion, result in rows:
-        status = f" ({result})" if linked else ""
+        status = f" ({result})" if linked or "revision" in task else ""
         parts.append(f"- #{number}{status}: {md(criterion)}")
     if evidence:
         parts.extend(["", "## Verification (user-recorded)"])
         for e in evidence:
             scope = (f"criterion #{e['criterion']}" if "criterion" in e else "task-wide") if linked else ""
             label = f" ({scope})" if scope else ""
-            parts.append(f"- {e['at']} [{e['result']}]{label}: {md(e['summary'])}")
+            target = f" (revision `{e['revision']}`)" if "revision" in e else ""
+            parts.append(f"- {e['at']} [{e['result']}]{label}{target}: {md(e['summary'])}")
     if task.get("reviews"):
         parts.extend(["", "## Review decisions (user-recorded)"])
         for r in task["reviews"]:
@@ -312,6 +316,8 @@ def main():
     evidence.add_argument("--result", required=True, choices=RESULTS)
     evidence.add_argument("--criterion", type=int, metavar="N",
                           help="link to one acceptance criterion by its one-based number")
+    evidence.add_argument("--revision", metavar="COMMIT",
+                          help="full 40/64-digit hex Git ID tested; omit for unlabelled work only")
     evidence.add_argument("--summary", required=True, help="short single-line verification note")
     review = commands.add_parser("review", help="record a decision and complete or return a task in review")
     review.add_argument("id", metavar="ID")
