@@ -154,6 +154,26 @@ def md(text):
     return re.sub(r"([\\`*_{\[\]}~|#+.!()=\-])", r"\\\1", html.escape(text, quote=False))
 
 
+def criterion_rows(task):
+    latest = {e["criterion"]: e["result"] for e in task.get("evidence", []) if "criterion" in e}
+    return [(n, criterion, latest.get(n, "unverified"))
+            for n, criterion in enumerate(task["acceptance"], 1)]
+
+
+def result_counts(rows):
+    counts = dict.fromkeys((*RESULTS, "unverified"), 0)
+    for _, _, result in rows:
+        counts[result] += 1
+    return counts
+
+
+def queue_row(task):
+    rows = criterion_rows(task)
+    counts = result_counts(rows)
+    return (f"{task['id']}\t{task['title']}\tpass={counts['pass']}/{len(rows)} "
+            f"fail={counts['fail']} not-run={counts['not-run']} unverified={counts['unverified']}")
+
+
 def run(args):
     if args.command == "init":
         return init(args.workspace)
@@ -166,12 +186,14 @@ def run(args):
         except FileExistsError:
             raise WorkspaceError(f"task already exists: {args.id}") from None
         return f"added {args.id}"
-    if args.command == "list":
+    if args.command in ("list", "queue"):
         tasks = [load_task(p) for p in store.iterdir()
                  if p.name.startswith("task-") and p.suffix == ".json"]
+        tasks.sort(key=lambda t: t["id"])
+        if args.command == "queue":
+            return "\n".join(queue_row(t) for t in tasks if t["state"] == "in_review") or "(no tasks in review)"
         if args.state is not None:
             tasks = [t for t in tasks if t["state"] == args.state]
-        tasks.sort(key=lambda t: t["id"])
         return "\n".join(f"{t['id']}\t{t['state']}\t{t['title']}" for t in tasks) or "(no tasks)"
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
@@ -216,26 +238,22 @@ def run(args):
         return message
     task = load_task(path)
     evidence = task.get("evidence", [])
-    latest = {e["criterion"]: e["result"] for e in evidence if "criterion" in e}
-    rows = [(n, criterion, latest.get(n, "unverified"))
-            for n, criterion in enumerate(task["acceptance"], 1)]
+    rows = criterion_rows(task)
     if args.command == "checklist":
-        counts = dict.fromkeys((*RESULTS, "unverified"), 0)
-        lines = []
-        for n, criterion, result in rows:
-            counts[result] += 1
-            lines.append(f"#{n} [{result}] {criterion}")
+        counts = result_counts(rows)
+        lines = [f"#{n} [{result}] {criterion}" for n, criterion, result in rows]
         lines.append("Total: " + ", ".join(f"{key}={n}" for key, n in counts.items()))
         return "\n".join(lines)
+    linked = any("criterion" in e for e in evidence)
     parts = [f"# Handoff: {task['id']}", "", md(task["title"]), "",
              f"State: {task['state']}", "", "## Acceptance criteria"]
     for number, criterion, result in rows:
-        status = f" ({result})" if latest else ""
+        status = f" ({result})" if linked else ""
         parts.append(f"- #{number}{status}: {md(criterion)}")
     if evidence:
         parts.extend(["", "## Verification (user-recorded)"])
         for e in evidence:
-            scope = (f"criterion #{e['criterion']}" if "criterion" in e else "task-wide") if latest else ""
+            scope = (f"criterion #{e['criterion']}" if "criterion" in e else "task-wide") if linked else ""
             label = f" ({scope})" if scope else ""
             parts.append(f"- {e['at']} [{e['result']}]{label}: {md(e['summary'])}")
     if task.get("reviews"):
@@ -257,6 +275,7 @@ def main():
                      help="acceptance criterion (repeatable)")
     listing = commands.add_parser("list", help="list ID, state and title in ID order")
     listing.add_argument("--state", choices=NEXT, help="only include this state")
+    commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
     move = commands.add_parser("transition", help="move one task to its next state")
     move.add_argument("id", metavar="ID")
     move.add_argument("state", choices=NEXT)

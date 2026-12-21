@@ -24,7 +24,7 @@ python3 dots.py -w "$WS" handoff empty-list
 `python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で
 `in_review`、`done` と進めます。差し戻しは `in_review` → `in_progress`。
 状態の飛び越しと完了後の変更はできません。レビュー待ちは
-`python3 dots.py -w "$WS" list --state in_review` で確認できます。
+`python3 dots.py -w "$WS" queue` でID順に確認できます。各行にはタイトル、合格条件数/全条件数、失敗・未実施・未確認の件数が表示されます。集計は確認用で、承認や状態変更は行いません。
 
 同じタスクの同時変更は再試行が必要なことがあります。異常終了後も busy が続く場合のみ、
 対象の更新プロセスがないことを確認してから、保存先の空の `.transition-ID.lock` ディレクトリを外してください。

@@ -56,6 +56,52 @@ class WorkspaceCLI(unittest.TestCase):
         self.call("checklist", "sample", ok=False)
         self.assertEqual(task.read_bytes(), b"{bad")
 
+    def test_queue_orders_review_tasks_and_shows_latest_criterion_counts(self):
+        self.call("init")
+        self.add("z", "後", "--accept", "two", "--accept", "three", "--accept", "four")
+        self.add("a", "先")
+        self.add("started")
+        self.add("finished")
+        self.add("ready")
+        for key in ("z", "a", "finished", "started"):
+            self.call("transition", key, "in_progress")
+            if key != "started":
+                self.call("transition", key, "in_review")
+        self.call("transition", "finished", "done")
+        for n, result in [(1, "fail"), (1, "pass"), (2, "fail"), (3, "not-run"), (None, "pass")]:
+            self.call("evidence", "z", "--result", result, "--summary", "sample",
+                      *(("--criterion", str(n)) if n else ()))
+        def snapshot():
+            return {p.relative_to(self.root): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in self.root.rglob("*")}
+        before = snapshot()
+        self.assertEqual(self.call("queue").stdout.splitlines(), [
+            "a\t先\tpass=0/1 fail=0 not-run=0 unverified=1",
+            "z\t後\tpass=1/4 fail=1 not-run=1 unverified=1"])
+        self.assertEqual(snapshot(), before)
+
+    def test_queue_empty_is_not_an_error(self):
+        self.call("init")
+        self.assertEqual(self.call("queue").stdout, "(no tasks in review)\n")
+        self.add("ready")
+        self.assertEqual(self.call("queue").stdout, "(no tasks in review)\n")
+
+    def test_queue_rejects_missing_workspace_and_invalid_nonreview_task(self):
+        self.assertEqual(self.call("queue", ok=False).stderr, self.call("list", ok=False).stderr)
+        self.assertFalse(self.root.exists())
+        self.call("init")
+        self.add("valid")
+        for state in ("in_progress", "in_review"):
+            self.call("transition", "valid", state)
+        self.add("bad")
+        path = self.root / ".dots-workspace/task-bad.json"
+        data = json.loads(path.read_bytes())
+        data["acceptance"] = []
+        path.write_text(json.dumps(data))
+        before = path.read_bytes()
+        self.assertEqual(self.call("queue", ok=False).stderr, self.call("list", ok=False).stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_cli_round_trip(self):
         self.call("init")
         self.assertEqual(self.call("list").stdout, "(no tasks)\n")
