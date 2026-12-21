@@ -173,6 +173,52 @@ class WorkspaceCLI(unittest.TestCase):
         self.call("transition", "case", "in_progress", ok=False)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_review_history_and_rework(self):
+        self.call("init")
+        self.add("case")
+        self.assertNotIn("Review decisions", self.call("show", "case").stdout)
+        self.call("evidence", "case", "--result", "pass", "--summary", "fixture")
+        self.call("transition", "case", "in_progress")
+        for decision, note in [("request-changes", "fix <x>"), ("approve", "verified")]:
+            self.call("transition", "case", "in_review")
+            self.call("review", "case", "--decision", decision, "--summary", note)
+        text = self.call("handoff", "case").stdout
+        self.assertIn("State: done", text)
+        self.assertIn("## Verification (user-recorded)", text)
+        reviews = text.split("## Review decisions (user-recorded)")[1]
+        self.assertEqual([row.split("Z ", 1)[1] for row in reviews.strip().splitlines()],
+                         ["[request-changes]: fix &lt;x&gt;", "[approve]: verified"])
+
+    def test_review_rejections_leave_file_unchanged(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        for state in ("ready", "in_progress", "in_review", "done"):
+            if state != "ready":
+                self.call("transition", "case", state)
+            before = path.read_bytes()
+            for decision, note in ([("approve", "ok")] if state != "in_review" else
+                                   [("skip", "ok"), ("approve", "  "), ("approve", "x"*1001)]):
+                self.call("review", "case", "--decision", decision, "--summary", note, ok=False)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_competing_reviews_only_one_is_recorded(self):
+        self.call("init")
+        self.add("case")
+        for state in ("in_progress", "in_review"):
+            self.call("transition", "case", state)
+        def attempt(decision):
+            return subprocess.run([sys.executable, str(CLI), "-w", str(self.root), "review",
+                                   "case", "--decision", decision, "--summary", "note"],
+                                  capture_output=True, timeout=10).returncode
+        choices = ["approve", "request-changes"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            codes = list(pool.map(attempt, choices))
+        self.assertEqual(sorted(codes), [0, 1])
+        obj = json.loads((self.root / ".dots-workspace/task-case.json").read_bytes())
+        self.assertEqual([entry["decision"] for entry in obj["reviews"]], [choices[codes.index(0)]])
+        self.assertEqual(obj["state"], ["done", "in_progress"][codes.index(0)])
+
     def test_list_order(self):
         self.call("init")
         for key in ("ab", "a-b", "a"):

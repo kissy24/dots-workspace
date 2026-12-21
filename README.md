@@ -36,6 +36,13 @@ python3 dots.py -w "$WS" handoff empty-list
 `handoff` にUTC時刻と追加順で表示します。コマンド実行や結果の自動判定はしません。
 1件は1行1000文字以内、1タスク100件までです。状態は変更しません。
 
+## レビューの判断を記録する
+
+`python3 dots.py -w "$WS" review empty-list --decision approve --summary "修正とテストを確認"`
+は、レビュー中のタスクに判断を記録して完了にします。`request-changes` なら着手中に戻します。
+判断と状態は一緒に保存され、再提出後も履歴は残ります。`handoff` には検証結果とは別に表示します。
+要約は1行1000文字以内、判断は1タスク100件まで。記録が不要なら従来の `transition` も利用できます。
+
 ## 開発
 
 ```sh

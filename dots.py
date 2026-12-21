@@ -12,7 +12,8 @@ import tempfile
 STORE = ".dots-workspace"
 FORMAT = 1
 RESULTS = ("pass", "fail", "not-run")
-MAX_EVIDENCE = 100
+DECISIONS = {"approve": "done", "request-changes": "in_progress"}
+MAX_RECORDS = 100
 MAX_SUMMARY = 1000
 NEXT = {"ready": ("in_progress",), "in_progress": ("in_review",),
         "in_review": ("in_progress", "done"), "done": ()}
@@ -111,19 +112,19 @@ def summary(text):
     return text
 
 
-def check_evidence(entries):
-    if not isinstance(entries, list) or len(entries) > MAX_EVIDENCE:
-        raise WorkspaceError("invalid evidence list")
+def check_records(entries, kind, field, choices):
+    if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
+        raise WorkspaceError(f"invalid {kind} list")
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("result") not in RESULTS:
-            raise WorkspaceError("invalid evidence record")
+        if not isinstance(entry, dict) or entry.get(field) not in tuple(choices):
+            raise WorkspaceError(f"invalid {kind} record")
         stamp = line(entry.get("at"), "timestamp")
         try:
             if not stamp.endswith("Z"):
                 raise ValueError
             datetime.fromisoformat(stamp[:-1] + "+00:00")
         except ValueError:
-            raise WorkspaceError("invalid evidence timestamp") from None
+            raise WorkspaceError(f"invalid {kind} timestamp") from None
         summary(entry.get("summary"))
 
 
@@ -132,7 +133,8 @@ def load_task(path):
     task_id = check_id(obj.get("id"))
     if path != task_path(path.parent, task_id) or obj.get("state") not in tuple(NEXT):
         raise WorkspaceError(f"invalid task identity or state: {path.name}")
-    check_evidence(obj.get("evidence", []))
+    check_records(obj.get("evidence", []), "evidence", "result", RESULTS)
+    check_records(obj.get("reviews", []), "review", "decision", DECISIONS)
     return {**obj, "id": task_id, "title": line(obj.get("title"), "title"),
             "acceptance": criteria(obj.get("acceptance"))}
 
@@ -164,7 +166,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence"):
+    if args.command in ("transition", "evidence", "review"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -175,11 +177,21 @@ def run(args):
             task = load_task(path)
             if args.command == "evidence":
                 entries = task.setdefault("evidence", [])
-                if len(entries) >= MAX_EVIDENCE:
-                    raise WorkspaceError(f"limit of {MAX_EVIDENCE} evidence records reached")
+                if len(entries) >= MAX_RECORDS:
+                    raise WorkspaceError(f"limit of {MAX_RECORDS} evidence records reached")
                 entries.append({"result": args.result, "summary": summary(args.summary),
                                 "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
                 message = f"evidence recorded: {args.id}"
+            elif args.command == "review":
+                if task["state"] != "in_review":
+                    raise WorkspaceError("review requires task state in_review")
+                entries = task.setdefault("reviews", [])
+                if len(entries) >= MAX_RECORDS:
+                    raise WorkspaceError(f"limit of {MAX_RECORDS} review records reached")
+                entries.append({"decision": args.decision, "summary": summary(args.summary),
+                                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                task["state"] = DECISIONS[args.decision]
+                message = f"{args.id}: {args.decision} -> {task['state']}"
             else:
                 old = task["state"]
                 if args.state not in NEXT[old]:
@@ -197,6 +209,9 @@ def run(args):
     if task.get("evidence"):
         parts.extend(["", "## Verification (user-recorded)"])
         parts.extend(f"- {e['at']} [{e['result']}]: {md(e['summary'])}" for e in task["evidence"])
+    if task.get("reviews"):
+        parts.extend(["", "## Review decisions (user-recorded)"])
+        parts.extend(f"- {r['at']} [{r['decision']}]: {md(r['summary'])}" for r in task["reviews"])
     return "\n".join(parts)
 
 
@@ -220,6 +235,10 @@ def main():
     evidence.add_argument("id", metavar="ID")
     evidence.add_argument("--result", required=True, choices=RESULTS)
     evidence.add_argument("--summary", required=True, help="short single-line verification note")
+    review = commands.add_parser("review", help="record a decision and complete or return a task in review")
+    review.add_argument("id", metavar="ID")
+    review.add_argument("--decision", required=True, choices=DECISIONS)
+    review.add_argument("--summary", required=True, help="short single-line review note")
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
     args = p.parse_args()
