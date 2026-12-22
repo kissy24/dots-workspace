@@ -235,6 +235,11 @@ def run(args):
             elif args.command == "review":
                 if task["state"] != "in_review":
                     raise WorkspaceError("review requires task state in_review")
+                if args.expect_revision is not None:
+                    expected = revision(args.expect_revision)
+                    current = task.get("revision")
+                    if current != expected:
+                        raise WorkspaceError(f"submitted revision mismatch: expected {expected}, current {current or 'unset'}")
                 entries = task.setdefault("reviews", [])
                 if len(entries) >= MAX_RECORDS:
                     raise WorkspaceError(f"limit of {MAX_RECORDS} review records reached")
@@ -322,6 +327,8 @@ def main():
     review = commands.add_parser("review", help="record a decision and complete or return a task in review")
     review.add_argument("id", metavar="ID")
     review.add_argument("--decision", required=True, choices=DECISIONS)
+    review.add_argument("--expect-revision", metavar="COMMIT",
+                        help="record only if the submitted revision matches this full 40/64-digit hex Git ID")
     review.add_argument("--summary", required=True, help="short single-line review note")
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")

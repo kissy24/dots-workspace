@@ -49,6 +49,18 @@ python3 dots.py -w "$WS" handoff empty-list
 `python3 dots.py -w "$WS" review empty-list --decision approve --summary "修正とテストを確認"`
 は、レビュー中のタスクに判断を記録して完了にします。`request-changes` なら着手中に戻します。
 判断と状態は一緒に保存され、再提出後も履歴は残ります。`handoff` には検証結果とは別に表示します。
+
+提出コミットを確認してから判断する場合は、`handoff` の `Submitted revision` を控え、その値を指定します。
+
+```sh
+python3 dots.py -w "$WS" handoff empty-list
+# 表示された完全な ID をコピー（下記は例）
+REVIEWED=0123456789abcdef0123456789abcdef01234567
+python3 dots.py -w "$WS" review empty-list --expect-revision "$REVIEWED" --decision approve --summary "修正とテストを確認"
+```
+
+確認中に別コミットが再提出された場合や、提出コミットが未指定の場合は、承認も差し戻しも記録せず停止します。新しい引き継ぎを確認してください。`--expect-revision` を省略すると照合は行いません。
+
 要約は1行1000文字以内、判断は1タスク100件まで。記録が不要なら従来の `transition` も利用できます。
 
 ## 開発

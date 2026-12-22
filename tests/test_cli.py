@@ -421,6 +421,52 @@ class WorkspaceCLI(unittest.TestCase):
         for target in ("in_progress", "done"):
             reject(target, good)
 
+    def test_review_guard_rejects_stale_handoff_after_resubmission(self):
+        self.call("init")
+        self.add("case")
+        path = self.root / ".dots-workspace/task-case.json"
+        first, latest = "ab" * 20, "cd" * 32
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review", "--revision", first)
+        handoff = self.call("handoff", "case").stdout
+        self.assertIn(f"Submitted revision: `{first}`", handoff)
+        self.call("review", "case", "--decision", "request-changes", "--summary", "rework",
+                  "--expect-revision", first.upper())
+        self.call("transition", "case", "in_review", "--revision", latest)
+        before = path.read_bytes()
+        for decision in ("approve", "request-changes"):
+            error = self.call("review", "case", "--decision", decision, "--summary", "old handoff",
+                              "--expect-revision", first, ok=False).stderr
+            self.assertIn(f"expected {first}, current {latest}", error)
+            self.assertEqual(path.read_bytes(), before)
+        self.call("review", "case", "--decision", "approve", "--summary", "verified",
+                  "--expect-revision", latest.upper())
+        task = json.loads(path.read_bytes())
+        self.assertEqual(task["state"], "done")
+        self.assertEqual([(r["decision"], r["revision"]) for r in task["reviews"]],
+                         [("request-changes", first), ("approve", latest)])
+        before = path.read_bytes()
+        self.assertIn("requires task state in_review", self.call(
+            "review", "case", "--decision", "approve", "--summary", "again",
+            "--expect-revision", latest, ok=False).stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_review_guard_unlabelled_and_invalid_expected(self):
+        self.call("init")
+        self.add("case")
+        self.call("transition", "case", "in_progress")
+        self.call("transition", "case", "in_review")
+        path = self.root / ".dots-workspace/task-case.json"
+        before = path.read_bytes()
+        args = ("review", "case", "--decision", "approve", "--summary", "manual")
+        expected = "f" * 40
+        for value, message in [(expected, f"expected {expected}, current unset"),
+                               ("", "hexadecimal"), ("abc1234", "hexadecimal"), ("x" * 64, "hexadecimal")]:
+            self.assertIn(message, self.call(*args, "--expect-revision", value, ok=False).stderr)
+            self.assertEqual(path.read_bytes(), before)
+        self.call(*args)
+        self.assertEqual(json.loads(path.read_bytes())["state"], "done")
+
     def test_review_rejections_leave_file_unchanged(self):
         self.call("init")
         self.add("case")
