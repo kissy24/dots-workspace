@@ -30,6 +30,65 @@ class WorkspaceCLI(unittest.TestCase):
     def add(self, key, title="日本語のサンプル", *extra, **opts):
         return self.call("add", key, "--title", title, "--accept", "初回に確認する", *extra, **opts)
 
+    def test_brief_alias_empty_history_and_default_snapshot(self):
+        self.call("init")
+        self.add("sample", "<title>", "--accept", "*second*")
+        task = self.root / ".dots-workspace/task-sample.json"
+        before = task.read_bytes()
+        full = "# Handoff: sample\n\n&lt;title&gt;\n\nState: ready\n\n## Acceptance criteria\n"
+        full += "- #1: 初回に確認する\n- #2: \\*second\\*\n"
+        self.assertEqual(self.call("handoff", "sample").stdout, full)
+        self.assertEqual(self.call("show", "sample").stdout, full)
+        brief = self.call("handoff", "sample", "--brief").stdout
+        self.assertEqual(self.call("show", "sample", "--brief").stdout, brief)
+        for item in ("# Brief handoff: sample", "Title: &lt;title&gt;", "State: ready",
+                     "#1 (unverified): 初回に確認する", "#2 (unverified): \\*second\\*",
+                     "untrusted", "None recorded.", "verification=0, reviews=0", "handoff sample"):
+            self.assertIn(item, brief)
+        self.assertEqual(task.read_bytes(), before)
+
+    def test_brief_current_results_only_and_latest_review_with_target(self):
+        self.call("init")
+        self.add("sample", "Synthetic", "--accept", "Other", "--accept", "Never tested")
+        self.call("transition", "sample", "in_progress")
+        a, b = "a" * 40, "b" * 64
+        self.call("transition", "sample", "in_review")
+        self.call("review", "sample", "--decision", "request-changes", "--summary", "omitted decision")
+        self.call("transition", "sample", "in_review", "--revision", a)
+        self.call("review", "sample", "--decision", "request-changes", "--summary", "[old] <note>")
+        for n in range(12):
+            self.call("evidence", "sample", "--result", "pass", "--summary", f"history {n}",
+                      "--criterion", "2", "--revision", a)
+        self.call("evidence", "sample", "--result", "pass", "--summary", "unlabelled",
+                  "--criterion", "3")
+        self.call("evidence", "sample", "--result", "pass", "--summary", "superseded",
+                  "--criterion", "1", "--revision", b)
+        self.call("evidence", "sample", "--result", "fail", "--summary", "latest evidence",
+                  "--criterion", "1", "--revision", b)
+        unset = self.call("handoff", "sample", "--brief").stdout
+        self.assertIn("historical", unset)
+        self.assertIn("#3 (pass): Never tested", unset)
+        self.call("transition", "sample", "in_review", "--revision", b)
+        task = self.root / ".dots-workspace/task-sample.json"
+        before = task.read_bytes()
+        brief = self.call("show", "sample", "--brief").stdout
+        for item in ("State: in_review", f"Submitted revision: `{b}`",
+                     "#1 (fail): 初回に確認する", "#2 (unverified): Other", "#3 (unverified): Never tested",
+                     "historical", "request-changes", a, r"\[old\] &lt;note&gt;",
+                     "verification=15, reviews=2"):
+            self.assertIn(item, brief)
+        full = self.call("handoff", "sample").stdout
+        for omitted in ("omitted decision", "history 0", "history 11", "superseded", "latest evidence"):
+            self.assertNotIn(omitted, brief)
+            self.assertIn(omitted, full)
+        self.assertEqual(task.read_bytes(), before)
+        self.call("review", "sample", "--decision", "approve", "--summary", "accepted")
+        done = self.call("handoff", "sample", "--brief").stdout
+        self.assertIn("Decision: approve (matches submitted revision)", done)
+        self.assertIn("Summary: accepted", done)
+        self.assertNotIn("request-changes", done)
+        self.assertNotIn(a, done)
+
     def test_checklist_is_read_only_and_latest_linked_result_wins(self):
         self.call("init")
         self.add("sample", "task", "--accept", "2nd", "--accept", "3rd", "--accept", "4th")
