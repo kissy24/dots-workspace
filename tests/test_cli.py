@@ -42,6 +42,92 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_assignment_round_trip_keeps_state_queue_and_legacy_handoffs(self):
+        self.call("init")
+        self.add("sample")
+        self.call("transition", "sample", "in_progress")
+        self.call("transition", "sample", "in_review", "--revision", "a" * 40)
+        task = self.root / ".dots-workspace/task-sample.json"
+        original = task.read_bytes()
+        flags = [(), ("--brief",)]
+        handoffs = [self.call("handoff", "sample", *f).stdout for f in flags]
+        queue = [self.call("queue", *f).stdout for f in [(), ("--json",)]]
+        self.call("assign", "sample", "--role", "executor", "--name", "A")
+        self.call("assign", "sample", "--role", "reviewer", "--name", "Review")
+        self.call("assign", "sample", "--role", "executor", "--name", " [B] <team> ")
+        obj = json.loads(task.read_bytes())
+        self.assertEqual(obj.pop("assignees"), {"executor": "[B] <team>", "reviewer": "Review"})
+        self.assertEqual(obj, json.loads(original))
+        for f in flags:
+            out = self.call("handoff", "sample", *f).stdout
+            self.assertIn(r"executor: \[B\] &lt;team&gt;", out)
+            self.assertIn("reviewer: Review", out)
+            self.assertIn("untrusted labels", out)
+        self.assertEqual(queue, [self.call("queue", *f).stdout for f in [(), ("--json",)]])
+        self.call("assign", "sample", "--role", "executor", "--clear")
+        self.assertEqual(json.loads(task.read_bytes())["assignees"], {"reviewer": "Review"})
+        self.call("assign", "sample", "--role", "reviewer", "--clear")
+        self.call("assign", "sample", "--role", "reviewer", "--clear")
+        self.assertEqual(task.read_bytes(), original)
+        self.assertEqual(handoffs, [self.call("handoff", "sample", *f).stdout for f in flags])
+
+    def test_assignment_filters_exact_role_label_and_state(self):
+        self.call("init")
+        for key, role in (("a", "executor"), ("b", "reviewer"), ("c", "executor"), ("d", None)):
+            self.add(key)
+            if role:
+                self.call("assign", key, "--role", role, "--name", "Team")
+        self.call("transition", "c", "in_progress")
+        def ids(*flags):
+            return [line.split("\t")[0] for line in self.call("list", *flags).stdout.splitlines()]
+        pair = ("--role", "executor", "--assignee", " Team ")
+        self.assertEqual(ids(*pair), ["a", "c"])
+        self.assertEqual(ids(*pair, "--state", "in_progress"), ["c"])
+        self.assertEqual(ids("--role", "reviewer", "--assignee", "Team"), ["b"])
+        self.assertEqual(ids("--role", "executor", "--assignee", "team"), ["(no tasks)"])
+        self.assertEqual(ids(), ["a", "b", "c", "d"])
+        for flags in [("--role", "reviewer"), ("--assignee", "Team"),
+                      ("--role", "executor", "--assignee", "")]:
+            self.call("list", *flags, ok=False)
+
+    def test_invalid_busy_and_done_assignments_do_not_write(self):
+        self.call("init")
+        self.add("sample")
+        task = self.root / ".dots-workspace/task-sample.json"
+        start = ("assign", "sample", "--role", "reviewer")
+        self.call(*start, "--name", "x" * 80)
+        before = task.read_bytes()
+        for flags in [(), ("--clear", "--name", "sample"), ("--name", " "),
+                      ("--name", "x" * 81), ("--name", "two\nlines"), ("--name", "\x1b")]:
+            self.call(*start, *flags, ok=False)
+        self.call("assign", "sample", "--role", "other", "--name", "bad", ok=False)
+        lock = task.parent / ".transition-sample.lock"
+        lock.mkdir()
+        self.call(*start, "--clear", ok=False)
+        self.assertTrue(lock.is_dir())
+        lock.rmdir()
+        self.assertEqual(task.read_bytes(), before)
+        for state in ("in_progress", "in_review", "done"):
+            self.call("transition", "sample", state)
+        before = task.read_bytes()
+        for flags in [("--clear",), ("--name", "Other")]:
+            self.call(*start, *flags, ok=False)
+        self.assertEqual(task.read_bytes(), before)
+        self.assertFalse(lock.exists())
+
+    def test_malformed_stored_assignments_fail_without_writing(self):
+        self.call("init")
+        self.add("sample")
+        task = self.root / ".dots-workspace/task-sample.json"
+        obj = json.loads(task.read_bytes())
+        for invalid in [None, [], {"other": "Team"}, {"reviewer": 3}, {"executor": "\n"}]:
+            obj["assignees"] = invalid
+            task.write_text(json.dumps(obj), encoding="utf-8")
+            before = task.read_bytes()
+            self.call("handoff", "sample", ok=False)
+            self.call("assign", "sample", "--role", "reviewer", "--clear", ok=False)
+            self.assertEqual(task.read_bytes(), before)
+
     def test_candidate_pipeline_filters_review_snapshots_without_writing(self):
         self.call("init")
         def output():

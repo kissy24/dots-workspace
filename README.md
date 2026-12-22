@@ -23,6 +23,18 @@ python3 dots.py -w "$WS" handoff empty-list
 
 [提出から人によるレビューまでの実例](docs/workflow.md)
 
+## 担当を記録する
+
+```sh
+python3 dots.py -w "$WS" assign empty-list --role executor --name team-a
+python3 dots.py -w "$WS" list --role executor --assignee team-a --state ready
+python3 dots.py -w "$WS" assign empty-list --role executor --clear
+```
+
+未完了のタスクに `executor`（実装）と `reviewer`（レビュー）の担当ラベルを各1件記録できます。再指定で置換します。
+ラベルは前後の空白を除いて1〜80文字の表示可能な1行で、絞り込みは大文字・小文字を区別する完全一致です。
+`handoff` と `--brief` に表示するローカルのメモで、権限・通知・起動・状態は変わりません。
+
 ## 状態を進める
 
 `python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で
