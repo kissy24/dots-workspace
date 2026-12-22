@@ -19,6 +19,16 @@ python3 dots.py -w "$WS" handoff empty-list
 
 長い履歴を省いて渡すには `handoff empty-list --brief`（`show` でも可）。全条件の最新結果と直近のレビュー判断・対象を表示します。詳しい履歴を見るには `--brief` を外してください。
 
+1件をツールに渡すには `inspect empty-list --json`。どの状態でも、標準出力は次の形式のJSON 1件です。
+
+```json
+{"version":1,"task":{"id":"empty-list","title":"空一覧に案内を表示","state":"ready","submitted_revision":null,"counts":{"pass":0,"fail":0,"not-run":0,"unverified":2,"total":2},"assignees":{"executor":null,"reviewer":null},"criteria":[{"number":1,"text":"0件なら案内を表示する","result":"unverified"},{"number":2,"text":"1件以上なら従来の一覧を表示する","result":"unverified"}],"latest_review":null}}
+```
+
+`criteria` は登録順（1始まり）で、結果は `checklist` と同じ提出対象の最新記録から算出します。未設定の担当・提出対象・レビューは `null` です。
+`latest_review` がある場合は `at`（UTC）、`decision`、`summary`、`revision`（未指定なら `null`）を返します。これは直近の判断で、現在の提出に対する判断とは限りません。
+全履歴は含みません。エラー時は標準出力が空、理由は標準エラー、終了コードは非ゼロ。保存データは変更しません。
+
 データは指定ディレクトリの `.dots-workspace/` にバージョン付き JSON として保存します。**公開リポジトリに実際の業務情報・個人のメモをコミットしないでください。** ローカルの Git 管理外ディレクトリを推奨します。
 
 [提出から人によるレビューまでの実例](docs/workflow.md)

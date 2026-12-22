@@ -42,6 +42,59 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_inspect_legacy_contract_is_read_only(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = path.read_bytes()
+        data = json.loads(self.call("inspect", "sample", "--json").stdout)
+        self.assertEqual(data, {"version": 1, "task": {
+            "id": "sample", "title": "日本語のサンプル", "state": "ready", "submitted_revision": None,
+            "counts": {"pass": 0, "fail": 0, "not-run": 0, "unverified": 1, "total": 1},
+            "assignees": {"executor": None, "reviewer": None}, "latest_review": None,
+            "criteria": [{"number": 1, "text": "初回に確認する", "result": "unverified"}]}})
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_inspect_distinguishes_historical_review_and_current_evidence(self):
+        self.call("init")
+        self.add("sample", "作業", "--accept", "B", "--accept", "C")
+        self.call("assign", "sample", "--role", "reviewer", "--name", "[確認者]")
+        self.call("transition", "sample", "in_progress")
+        old, new = "a" * 40, "b" * 64
+        self.call("transition", "sample", "in_review", "--revision", old)
+        self.call("review", "sample", "--decision", "request-changes", "--summary", "前回の判断")
+        for n, rev, result in ((1, new, "pass"), (2, old, "pass"), (1, new, "fail"), (3, new, "not-run")):
+            self.call("evidence", "sample", "--criterion", str(n), "--summary", "検証履歴",
+                      "--revision", rev, "--result", result)
+        self.call("transition", "sample", "in_review", "--revision", new)
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = path.read_bytes()
+        data = json.loads(self.call("inspect", "sample", "--json").stdout)["task"]
+        self.assertEqual(data["assignees"], {"executor": None, "reviewer": "[確認者]"})
+        self.assertEqual(data["criteria"], [
+            {"number": 1, "text": "初回に確認する", "result": "fail"},
+            {"number": 2, "text": "B", "result": "unverified"},
+            {"number": 3, "text": "C", "result": "not-run"}])
+        self.assertEqual(data["latest_review"], {
+            "at": json.loads(before)["reviews"][-1]["at"], "summary": "前回の判断",
+            "decision": "request-changes", "revision": old})
+        self.assertEqual(data["submitted_revision"], new)
+        entry, = json.loads(self.call("queue", "--json").stdout)["tasks"]
+        self.assertEqual({k: data[k] for k in entry}, entry)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_inspect_errors_are_not_json_or_mutations(self):
+        self.call("init")
+        self.call("inspect", "missing", "--json", ok=False)
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = path.read_bytes()
+        self.assertIn("--json", self.call("inspect", "sample", ok=False).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_text("{broken")
+        self.assertTrue(self.call("inspect", "sample", "--json", ok=False).stderr)
+        self.assertEqual(path.read_text(), "{broken")
+
     def test_assignment_round_trip_keeps_state_queue_and_legacy_handoffs(self):
         self.call("init")
         self.add("sample")

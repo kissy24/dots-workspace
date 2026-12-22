@@ -194,11 +194,21 @@ def result_counts(rows):
     return counts
 
 
-def queue_entry(task):
-    rows = criterion_rows(task)
+def task_snapshot(task, rows):
     return {"id": task["id"], "title": task["title"], "state": task["state"],
             "submitted_revision": task.get("revision"),
             "counts": {**result_counts(rows), "total": len(rows)}}
+
+
+def inspect_task(task, rows):
+    reviews = task.get("reviews", [])
+    latest = reviews[-1] if reviews else None
+    return {**task_snapshot(task, rows),
+            "assignees": {role: task.get("assignees", {}).get(role) for role in ROLES},
+            "criteria": [{"number": n, "text": text, "result": result}
+                         for n, text, result in rows],
+            "latest_review": ({key: latest.get(key) for key in ("at", "decision", "summary", "revision")}
+                              if latest else None)}
 
 
 def queue_row(entry):
@@ -258,7 +268,7 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "queue":
-            entries = [queue_entry(t) for t in tasks if t["state"] == "in_review"]
+            entries = [task_snapshot(t, criterion_rows(t)) for t in tasks if t["state"] == "in_review"]
             if args.json:
                 return json.dumps({"version": 1, "tasks": entries}, separators=(",", ":"))
             return "\n".join(queue_row(e) for e in entries) or "(no tasks in review)"
@@ -343,6 +353,8 @@ def run(args):
     task = load_task(path)
     evidence = task.get("evidence", [])
     rows = criterion_rows(task)
+    if args.command == "inspect":
+        return json.dumps({"version": 1, "task": inspect_task(task, rows)}, separators=(",", ":"))
     if args.command == "checklist":
         counts = result_counts(rows)
         lines = [f"#{n} [{result}] {criterion}" for n, criterion, result in rows]
@@ -417,6 +429,9 @@ def main():
     review.add_argument("--expect-revision", metavar="COMMIT",
                         help="record only if the submitted revision matches this full 40/64-digit hex Git ID")
     review.add_argument("--summary", required=True, help="short single-line review note")
+    inspect = commands.add_parser("inspect", help="print a versioned single-task JSON snapshot (read-only)")
+    inspect.add_argument("id", metavar="ID")
+    inspect.add_argument("--json", action="store_true", required=True, help="output the version 1 JSON contract")
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
     view.add_argument("--brief", action="store_true",
