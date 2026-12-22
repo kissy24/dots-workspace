@@ -181,10 +181,16 @@ def result_counts(rows):
     return counts
 
 
-def queue_row(task):
+def queue_entry(task):
     rows = criterion_rows(task)
-    counts = result_counts(rows)
-    return (f"{task['id']}\t{task['title']}\tpass={counts['pass']}/{len(rows)} "
+    return {"id": task["id"], "title": task["title"], "state": task["state"],
+            "submitted_revision": task.get("revision"),
+            "counts": {**result_counts(rows), "total": len(rows)}}
+
+
+def queue_row(entry):
+    counts = entry["counts"]
+    return (f"{entry['id']}\t{entry['title']}\tpass={counts['pass']}/{counts['total']} "
             f"fail={counts['fail']} not-run={counts['not-run']} unverified={counts['unverified']}")
 
 
@@ -231,7 +237,10 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "queue":
-            return "\n".join(queue_row(t) for t in tasks if t["state"] == "in_review") or "(no tasks in review)"
+            entries = [queue_entry(t) for t in tasks if t["state"] == "in_review"]
+            if args.json:
+                return json.dumps({"version": 1, "tasks": entries}, separators=(",", ":"))
+            return "\n".join(queue_row(e) for e in entries) or "(no tasks in review)"
         if args.state is not None:
             tasks = [t for t in tasks if t["state"] == args.state]
         return "\n".join(f"{t['id']}\t{t['state']}\t{t['title']}" for t in tasks) or "(no tasks)"
@@ -338,7 +347,8 @@ def main():
                      help="acceptance criterion (repeatable)")
     listing = commands.add_parser("list", help="list ID, state and title in ID order")
     listing.add_argument("--state", choices=NEXT, help="only include this state")
-    commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
+    queue = commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
+    queue.add_argument("--json", action="store_true", help="print a versioned JSON snapshot instead of text")
     move = commands.add_parser("transition", help="move one task to its next state")
     move.add_argument("id", metavar="ID")
     move.add_argument("state", choices=NEXT)

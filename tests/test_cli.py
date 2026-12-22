@@ -139,14 +139,48 @@ class WorkspaceCLI(unittest.TestCase):
             "z\t後\tpass=1/4 fail=1 not-run=1 unverified=1"])
         self.assertEqual(snapshot(), before)
 
+    def test_queue_json_projects_only_review_tasks_and_revision_scoped_counts(self):
+        self.call("init")
+        self.add("z")
+        title = '先頭 "quoted" ＆ ' + chr(92) + 'path'
+        self.add("a", title, "--accept", "two", "--accept", "three", "--accept", "four")
+        self.add("ready")
+        rev = "Ab" * 20
+        for key in ("z", "a"):
+            self.call("transition", key, "in_progress")
+            self.call("transition", key, "in_review", *(("--revision", rev) if key == "a" else ()))
+        for result, n, target in [("fail", 1, rev), ("pass", 1, rev), ("fail", 2, rev),
+                                  ("not-run", 3, rev), ("pass", 2, None), ("pass", 4, "0"*40),
+                                  ("pass", None, rev)]:
+            self.call("evidence", "a", "--result", result, "--summary", "private test detail",
+                      *(("--criterion", str(n)) if n else ()), *(("--revision", target) if target else ()))
+        self.call("evidence", "z", "--result", "pass", "--criterion", "1", "--revision", rev,
+                  "--summary", "wrong target")
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in self.root.rglob("*")}
+        before = snapshot()
+        result = self.call("queue", "--json").stdout
+        self.assertEqual(len(result.splitlines()), 1)
+        self.assertEqual(json.loads(result), {"version": 1, "tasks": [
+            {"id": "a", "title": title, "state": "in_review", "submitted_revision": rev.lower(),
+             "counts": {"pass": 1, "fail": 1, "not-run": 1, "unverified": 1, "total": 4}},
+            {"id": "z", "title": "日本語のサンプル", "state": "in_review", "submitted_revision": None,
+             "counts": {"pass": 0, "fail": 0, "not-run": 0, "unverified": 1, "total": 1}}
+        ]})
+        self.assertEqual(snapshot(), before)
+
     def test_queue_empty_is_not_an_error(self):
         self.call("init")
         self.assertEqual(self.call("queue").stdout, "(no tasks in review)\n")
+        self.assertEqual(json.loads(self.call("queue", "--json").stdout), {"version": 1, "tasks": []})
         self.add("ready")
         self.assertEqual(self.call("queue").stdout, "(no tasks in review)\n")
+        self.assertEqual(json.loads(self.call("queue", "--json").stdout), {"version": 1, "tasks": []})
 
     def test_queue_rejects_missing_workspace_and_invalid_nonreview_task(self):
-        self.assertEqual(self.call("queue", ok=False).stderr, self.call("list", ok=False).stderr)
+        for flags in ((), ("--json",)):
+            self.assertEqual(self.call("queue", *flags, ok=False).stderr, self.call("list", ok=False).stderr)
         self.assertFalse(self.root.exists())
         self.call("init")
         self.add("valid")
@@ -158,7 +192,8 @@ class WorkspaceCLI(unittest.TestCase):
         data["acceptance"] = []
         path.write_text(json.dumps(data))
         before = path.read_bytes()
-        self.assertEqual(self.call("queue", ok=False).stderr, self.call("list", ok=False).stderr)
+        for flags in ((), ("--json",)):
+            self.assertEqual(self.call("queue", *flags, ok=False).stderr, self.call("list", ok=False).stderr)
         self.assertEqual(path.read_bytes(), before)
 
     def test_cli_round_trip(self):
