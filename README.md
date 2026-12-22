@@ -21,6 +21,8 @@ python3 dots.py -w "$WS" handoff empty-list
 
 データは指定ディレクトリの `.dots-workspace/` にバージョン付き JSON として保存します。**公開リポジトリに実際の業務情報・個人のメモをコミットしないでください。** ローカルの Git 管理外ディレクトリを推奨します。
 
+[提出から人によるレビューまでの実例](docs/workflow.md)
+
 ## 状態を進める
 
 `python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で

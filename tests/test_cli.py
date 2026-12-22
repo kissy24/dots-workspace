@@ -30,6 +30,71 @@ class WorkspaceCLI(unittest.TestCase):
     def add(self, key, title="日本語のサンプル", *extra, **opts):
         return self.call("add", key, "--title", title, "--accept", "初回に確認する", *extra, **opts)
 
+    def consume(self, data, ok=True):
+        p = subprocess.run([sys.executable, str(CLI.parent / "examples/review_candidates.py")],
+                           input=data, capture_output=True, encoding="utf-8", timeout=10)
+        if ok:
+            self.assertEqual((p.returncode, p.stderr), (0, ""))
+        else:
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual(p.stdout, "")
+            self.assertIn("Invalid queue:", p.stderr)
+            self.assertNotIn("Traceback", p.stderr)
+        return p.stdout
+
+    def test_candidate_pipeline_filters_review_snapshots_without_writing(self):
+        self.call("init")
+        def output():
+            return self.consume(self.call("queue", "--json").stdout)
+        self.assertEqual(output(), "")
+        rev = "a" * 64
+        for key, result in (("missing", None), ("failed", "fail"), ("not-run", "not-run"),
+                            ("passed", "pass"), ("unlabelled", "pass"), ("unset", "pass")):
+            self.add(key)
+            self.call("transition", key, "in_progress")
+            target = [] if key == "unset" else ["--revision", rev]
+            self.call("transition", key, "in_review", *target)
+            if result:
+                label = [] if key == "unlabelled" else target
+                self.call("evidence", key, "--result", result, "--summary", "checked",
+                          "--criterion", "1", *label)
+        def snapshot():
+            return {p.relative_to(self.root): p.read_bytes() if p.is_file() else None
+                    for p in self.root.rglob("*")}
+        before = snapshot()
+        self.assertEqual(output(), "passed\n")
+        self.assertEqual(snapshot(), before)
+
+    def test_candidate_pipeline_rejects_malformed_snapshot_without_prefix_output(self):
+        self.call("init")
+        for key in ("a", "b"):
+            self.add(key)
+            self.call("transition", key, "in_progress")
+            self.call("transition", key, "in_review", "--revision", "a" * 40)
+            self.call("evidence", key, "--result", "pass", "--criterion", "1",
+                      "--revision", "a" * 40, "--summary", "checked")
+        data = self.call("queue", "--json").stdout
+        self.assertEqual(self.consume(data), "a\nb\n")
+        self.consume("", ok=False)
+        self.consume('{"version":2,"version":1,"tasks":[]}', ok=False)
+        for path, value in ((("version",), 2), (("version",), True), (("tasks",), {}),
+                            (("tasks", 1, "id"), "a"), (("tasks", 1, "id"), "bad/id"),
+                            (("tasks", 1, "state"), "done"), (("tasks", 1, "title"), False),
+                            (("tasks", 1, "submitted_revision"), "abc"),
+                            (("tasks", 1, "counts", "pass"), True),
+                            (("tasks", 1, "counts", "fail"), -1),
+                            (("tasks", 1, "counts", "total"), 2)):
+            with self.subTest(path=path, value=value):
+                obj = json.loads(data)
+                parent = obj
+                for component in path[:-1]:
+                    parent = parent[component]
+                parent[path[-1]] = value
+                self.consume(json.dumps(obj), ok=False)
+        obj = json.loads(data)
+        del obj["tasks"][1]["submitted_revision"]
+        self.consume(json.dumps(obj), ok=False)
+
     def test_brief_alias_empty_history_and_default_snapshot(self):
         self.call("init")
         self.add("sample", "<title>", "--accept", "*second*")
