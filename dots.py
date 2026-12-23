@@ -252,7 +252,8 @@ def assignment_lines(task):
 def pending_question(task):
     entries = task.get("questions", [])
     if entries and "answer" not in entries[-1]:
-        return len(entries), entries[-1]["question"]
+        return {"task_id": task["id"], "number": len(entries), "question": entries[-1]["question"],
+                "asked_at": entries[-1]["asked_at"]}
     return None
 
 
@@ -267,7 +268,7 @@ def record_question(task, args):
             raise WorkspaceError("cannot ask on a done task, with a pending question, or at the history limit")
         entries.append({"question": summary(args.ask), "asked_at": stamp})
         return f"{args.id}: pending decision #{len(entries)}"
-    if not pending or args.number != pending[0]:
+    if not pending or args.number != pending["number"]:
         raise WorkspaceError("answer requires --number matching the current pending question")
     entries[-1].update(answer=summary(args.answer), answered_at=stamp)
     return f"{args.id}: answered decision #{args.number}"
@@ -286,7 +287,13 @@ def brief_handoff(task, rows):
     pending = pending_question(task)
     if pending:
         parts.extend(["", "## Pending human decision (record only)",
-                      f"- #{pending[0]}: {md(pending[1])}"])
+                      f"- #{pending['number']}: {md(pending['question'])}"])
+    questions = task.get("questions", [])
+    answered_count = len(questions) - (1 if pending else 0)
+    if answered_count:
+        latest = questions[answered_count - 1]
+        parts.extend(["", "## Latest answered human question (record only, not approval)",
+                      f"- #{answered_count}: {md(latest['question'])}", f"  - Answer: {md(latest['answer'])}"])
     parts.extend(["", "## Latest review decision"])
     if reviews:
         last = reviews[-1]
@@ -320,8 +327,10 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "decisions":
-            return "\n".join(f"{t['id']}\t#{pending[0]}\t{pending[1]}" for t in tasks
-                             if (pending := pending_question(t))) or "(no pending decisions)"
+            entries = [item for task in tasks if (item := pending_question(task))]
+            if args.json:
+                return json.dumps({"version": 1, "decisions": entries}, separators=(",", ":"))
+            return "\n".join(f"{e['task_id']}\t#{e['number']}\t{e['question']}" for e in entries) or "(no pending decisions)"
         if args.command == "queue":
             entries = [task_snapshot(t, criterion_rows(t)) for t in tasks if t["state"] == "in_review"]
             if args.json:
@@ -522,7 +531,8 @@ def main():
     evidence.add_argument("--revision", metavar="COMMIT",
                           help="full 40/64-digit hex Git ID tested; omit for unlabelled work only")
     evidence.add_argument("--summary", required=True, help="short single-line verification note")
-    commands.add_parser("decisions", help="list pending human questions by task ID (read-only)")
+    decisions = commands.add_parser("decisions", help="list pending human questions by task ID (read-only)")
+    decisions.add_argument("--json", action="store_true", help="print pending questions as version 1 JSON")
     decision = commands.add_parser("decision", help="record a question or answer locally; does not change state")
     decision.add_argument("id", metavar="ID")
     action = decision.add_mutually_exclusive_group(required=True)
@@ -541,7 +551,7 @@ def main():
     view = commands.add_parser("handoff", aliases=["show"], help="print one task as Markdown")
     view.add_argument("id", metavar="ID")
     view.add_argument("--brief", action="store_true",
-                      help="show all criteria and latest review, omitting detailed histories (read-only)")
+                      help="show criteria, pending question, latest human answer and review, without full histories (read-only)")
     checklist = commands.add_parser("checklist", help="summarize user-recorded results per criterion (read-only)")
     checklist.add_argument("id", metavar="ID")
     args = p.parse_args()

@@ -69,9 +69,43 @@ class WorkspaceCLI(unittest.TestCase):
         self.assertIn("State: done", history)
         for marker in ("#1 [answered]", "#2 [answered]", "&lt;yes&gt;"):
             self.assertIn(marker, history)
-        self.assertNotIn("Follow up?", self.call("handoff", "z", "--brief").stdout)
+        self.assertIn("#2: Follow up?", self.call("handoff", "z", "--brief").stdout)
         self.assertEqual(self.call("decisions").stdout, "a\t#1\tUse <short> text?\n")
         self.call("decision", "z", "--ask", "another?", ok=False)
+
+    def test_decisions_json_and_brief_close_the_handoff_loop(self):
+        self.call("init")
+        for key in ("z", "a", "legacy"):
+            self.add(key)
+        def decisions():
+            return json.loads(self.call("decisions", "--json").stdout)
+        self.assertEqual(decisions(), {"version": 1, "decisions": []})
+        for n, question, answer in ((1, "Old question?", "Old answer"), (2, "Use <A>?", "Yes <A>")):
+            self.call("decision", "z", "--ask", question)
+            self.call("decision", "z", "--answer", answer, "--number", str(n))
+        self.assertEqual(decisions()["decisions"], [])
+        pending = '次は "B" ですか？'
+        for key in ("z", "a"):
+            self.call("decision", key, "--ask", pending)
+        store = self.root / ".dots-workspace"
+        def snapshot():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in store.iterdir()}
+        before = snapshot()
+        expected = []
+        for key, n in (("a", 1), ("z", 3)):
+            stamp = json.loads(before[f"task-{key}.json"][1])["questions"][-1]["asked_at"]
+            expected.append({"task_id": key, "number": n, "question": pending, "asked_at": stamp})
+        self.assertEqual(decisions(), {"version": 1, "decisions": expected})
+        brief = self.call("handoff", "z", "--brief").stdout
+        for marker in ("#2: Use &lt;A&gt;?", "Answer: Yes &lt;A&gt;", "#3:"):
+            self.assertIn(marker, brief)
+        for marker in ("Old question?", "Old answer"):
+            self.assertNotIn(marker, brief)
+        self.assertEqual(before, snapshot())
+        (store / "task-bad.json").write_text("not json")
+        before = snapshot()
+        self.call("decisions", "--json", ok=False)
+        self.assertEqual(before, snapshot())
 
     def test_decision_rejections_leave_history_unchanged(self):
         self.call("init")
