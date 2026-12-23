@@ -42,6 +42,55 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_claim_updates_only_executor_and_state(self):
+        self.call("init")
+        self.add("sample")
+        self.call("assign", "sample", "--role", "reviewer", "--name", "review-team")
+        self.call("assign", "sample", "--role", "executor", "--name", "team-a")
+        self.call("evidence", "sample", "--result", "not-run", "--summary", "Pending")
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = json.loads(path.read_text(encoding="utf-8"))
+        self.call("claim", "sample", "--executor", " team-a ")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**before, "state": "in_progress"})
+
+    def test_claim_rejections_leave_no_partial_update(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        cmd = ("claim", "sample", "--executor")
+        before = path.read_bytes()
+        for name in (" ", "x" * 81, "two\nlines"):
+            self.call(*cmd, name, ok=False)
+            self.assertEqual(before, path.read_bytes())
+        lock = path.parent / ".transition-sample.lock"
+        lock.mkdir()
+        self.assertIn("busy", self.call(*cmd, "team-a", ok=False).stderr)
+        self.assertEqual(before, path.read_bytes())
+        lock.rmdir()
+        self.call("assign", "sample", "--role", "executor", "--name", "team-a")
+        before = path.read_bytes()
+        self.assertIn("different executor", self.call(*cmd, "Team-a", ok=False).stderr)
+        self.assertEqual(before, path.read_bytes())
+        for state in ("in_progress", "in_review", "done"):
+            self.call("transition", "sample", state)
+            before = path.read_bytes()
+            self.call(*cmd, "team-a", ok=False)
+            self.assertEqual(before, path.read_bytes())
+
+    def test_competing_claims_only_winner_starts_legacy_task(self):
+        self.call("init")
+        for key, names in (("same", ["team-a"] * 4), ("different", list("abcd"))):
+            self.add(key)
+            cmd = [sys.executable, str(CLI), "-w", str(self.root), "claim", key, "--executor"]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda name: subprocess.run([*cmd, name], capture_output=True,
+                                                                     timeout=10), names))
+            self.assertEqual(sorted(p.returncode for p in results), [0, 1, 1, 1])
+            winner = next(name for name, p in zip(names, results) if p.returncode == 0)
+            task = json.loads(self.call("inspect", key, "--json").stdout)["task"]
+            self.assertEqual(task["state"], "in_progress")
+            self.assertEqual(task["assignees"], {"executor": winner, "reviewer": None})
+
     def test_list_json_matches_filters_and_orders_all_states(self):
         self.call("init")
         def listing(*opts):

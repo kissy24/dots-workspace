@@ -290,7 +290,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -313,6 +313,16 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
+            elif args.command == "claim":
+                if task["state"] != "ready":
+                    raise WorkspaceError("claim requires task state ready")
+                name = assignee_label(args.executor)
+                labels = task.setdefault("assignees", {})
+                if "executor" in labels and labels["executor"] != name:
+                    raise WorkspaceError("task already assigned to a different executor")
+                labels["executor"] = name
+                task["state"] = "in_progress"
+                message = f"{args.id}: claimed by {name} (in_progress)"
             elif args.command == "evidence":
                 entries = task.setdefault("evidence", [])
                 if len(entries) >= MAX_RECORDS:
@@ -416,6 +426,10 @@ def main():
     choice = assign.add_mutually_exclusive_group(required=True)
     choice.add_argument("--name", metavar="LABEL", help="printable local label of 1–80 characters")
     choice.add_argument("--clear", action="store_true", help="remove this role's label")
+    claim = commands.add_parser("claim", help="assign an executor and start one ready task atomically")
+    claim.add_argument("id", metavar="ID")
+    claim.add_argument("--executor", required=True, metavar="LABEL",
+                       help="printable local label; must match any designated executor")
     queue = commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
     queue.add_argument("--json", action="store_true", help="print a versioned JSON snapshot instead of text")
     move = commands.add_parser("transition", help="move one task to its next state")

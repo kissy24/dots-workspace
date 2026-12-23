@@ -50,6 +50,18 @@ python3 dots.py -w "$WS" assign empty-list --role executor --clear
 各要素は `inspect --json` と同じ `id`、`title`、`state`、`submitted_revision`、`counts`、`assignees` のみです。未設定の担当は `null`、該当なしなら `tasks` は空配列です。
 読み取り専用で、失敗時は標準出力は空、理由は標準エラーに出し非ゼロで終了します。
 
+### 同じタスクに二重着手しない
+
+`list --state ready --json` で候補を見つけたら、着手前に次を実行します。
+
+```sh
+python3 dots.py -w "$WS" claim empty-list --executor team-a
+```
+
+`claim` は担当者の記録と `ready` → `in_progress` を一度に保存します。指定済みの担当者がいる場合は同じラベルだけが着手できます。
+同じタスクを複数のワーカーが選んでも、成功したワーカーだけが作業を始めてください。失敗時は一覧を確認し直します。
+これは協調するワーカー間の取り決めで、認証や継続的なロックではありません。
+
 ## 状態を進める
 
 `python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で
