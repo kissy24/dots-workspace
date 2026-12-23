@@ -42,6 +42,83 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_decision_listing_and_handoffs_do_not_change_workflow(self):
+        self.call("init")
+        for key in ("z", "a", "legacy"):
+            self.add(key)
+        self.assertEqual(self.call("decisions").stdout, "(no pending decisions)\n")
+        legacy = self.call("handoff", "legacy", "--brief").stdout
+        snapshots = {cmd: self.call(*cmd).stdout for cmd in [
+            ("inspect", "z", "--json"), ("list", "--json"), ("queue", "--json")]}
+        for key in ("z", "a"):
+            self.call("decision", key, "--ask", "Use <short> text?")
+        self.assertEqual(self.call("decisions").stdout,
+                         "a\t#1\tUse <short> text?\nz\t#1\tUse <short> text?\n")
+        for opts in ((), ("--brief",)):
+            self.assertIn("Use &lt;short&gt; text?", self.call("handoff", "z", *opts).stdout)
+        for args, expected in snapshots.items():
+            self.assertEqual(self.call(*args).stdout, expected)
+        self.assertEqual(self.call("handoff", "legacy", "--brief").stdout, legacy)
+        self.call("decision", "z", "--answer", "<yes>", "--number", "1")
+        for state in ("in_progress", "in_review"):
+            self.call("transition", "z", state)
+        self.call("decision", "z", "--ask", "Follow up?")
+        self.call("transition", "z", "done")
+        self.call("decision", "z", "--answer", "No", "--number", "2")
+        history = self.call("handoff", "z").stdout
+        self.assertIn("State: done", history)
+        for marker in ("#1 [answered]", "#2 [answered]", "&lt;yes&gt;"):
+            self.assertIn(marker, history)
+        self.assertNotIn("Follow up?", self.call("handoff", "z", "--brief").stdout)
+        self.assertEqual(self.call("decisions").stdout, "a\t#1\tUse <short> text?\n")
+        self.call("decision", "z", "--ask", "another?", ok=False)
+
+    def test_decision_rejections_leave_history_unchanged(self):
+        self.call("init")
+        self.add("a")
+        path = self.root / ".dots-workspace/task-a.json"
+        def reject(*opts):
+            before = path.read_bytes()
+            self.call("decision", "a", *opts, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        reject("--ask", "hey", "--number", "1")
+        for value in ("", "a\nb", "x" * 1001):
+            reject("--ask", value)
+        self.call("decision", "a", "--ask", "first?")
+        reject("--ask", "second?")
+        reject("--answer", "yes")
+        reject("--answer", "x" * 1001, "--number", "1")
+        self.call("decision", "a", "--number", "1", "--answer", "yes")
+        self.call("decision", "a", "--ask", "second?")
+        reject("--number", "1", "--answer", "late")
+        reject("--number", "3", "--answer", "early")
+        self.call("decision", "a", "--number", "2", "--answer", "ok")
+        obj = json.loads(path.read_text())
+        obj["questions"] = obj["questions"] * 50
+        path.write_text(json.dumps(obj))
+        reject("--ask", "too many")
+        obj["questions"][0].pop("answered_at")
+        path.write_text(json.dumps(obj))
+        self.call("decisions", ok=False)
+        reject("--ask", "invalid history")
+
+    def test_competing_decision_requests_and_answers(self):
+        self.call("init")
+        self.add("a")
+        base = [sys.executable, str(CLI), "-w", str(self.root), "decision", "a"]
+        for flag, opts in (("--ask", []), ("--answer", ["--number", "1"])):
+            children = [subprocess.Popen(base + [flag, f"text {i}"] + opts,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(4)]
+            results = [child.communicate(timeout=10) for child in children]
+            self.assertEqual(sum(child.returncode == 0 for child in children), 1)
+            for child, (stdout, stderr) in zip(children, results):
+                if child.returncode:
+                    self.assertEqual(stdout, b"")
+                    self.assertNotIn(b"Traceback", stderr)
+            winner = next(i for i, child in enumerate(children) if child.returncode == 0)
+            entry, = json.loads((self.root / ".dots-workspace/task-a.json").read_text())["questions"]
+            self.assertEqual(entry["question" if flag == "--ask" else "answer"], f"text {winner}")
+
     def test_release_after_rework_preserves_history_and_allows_reclaim(self):
         self.call("init")
         self.add("sample")

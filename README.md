@@ -120,6 +120,18 @@ python3 dots.py -w "$WS" review empty-list --expect-revision "$REVIEWED" --decis
 
 要約は1行1000文字以内、判断は1タスク100件まで。記録が不要なら従来の `transition` も利用できます。
 
+## 人の判断が必要なとき
+
+```sh
+python3 dots.py -w "$WS" decision empty-list --ask "案内文は短い方を使いますか？"
+python3 dots.py -w "$WS" decisions
+python3 dots.py -w "$WS" decision empty-list --answer "短い方を使用" --number 1
+```
+
+`decisions` は未回答の質問をタスクID・質問番号順に表示します。番号はタスクごとの連番で、同時に開ける質問は1件です。
+`handoff --brief` は未回答の質問、通常の `handoff` は回答済みを含む履歴を表示します。完了後の新規質問は不可ですが、既存の質問には回答できます。
+質問・回答は各1行1000文字まで、1タスク100問までです。回答はローカルの記録であり、通知・実行の許可・レビュー承認・タスクの状態変更は行いません。
+
 ## 開発
 
 ```sh

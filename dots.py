@@ -126,19 +126,38 @@ def summary(text):
     return text
 
 
+def check_stamp(value, kind):
+    stamp = line(value, "timestamp")
+    try:
+        if not stamp.endswith("Z"):
+            raise ValueError
+        datetime.fromisoformat(stamp[:-1] + "+00:00")
+    except ValueError:
+        raise WorkspaceError(f"invalid {kind} timestamp") from None
+
+
+def check_questions(entries):
+    if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
+        raise WorkspaceError("invalid decision history")
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise WorkspaceError("invalid decision record")
+        summary(entry.get("question"))
+        check_stamp(entry.get("asked_at"), "decision")
+        if "answer" in entry:
+            summary(entry["answer"])
+            check_stamp(entry.get("answered_at"), "decision")
+        elif index != len(entries) - 1 or "answered_at" in entry:
+            raise WorkspaceError("invalid pending decision")
+
+
 def check_records(entries, kind, field, choices):
     if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
         raise WorkspaceError(f"invalid {kind} list")
     for entry in entries:
         if not isinstance(entry, dict) or entry.get(field) not in tuple(choices):
             raise WorkspaceError(f"invalid {kind} record")
-        stamp = line(entry.get("at"), "timestamp")
-        try:
-            if not stamp.endswith("Z"):
-                raise ValueError
-            datetime.fromisoformat(stamp[:-1] + "+00:00")
-        except ValueError:
-            raise WorkspaceError(f"invalid {kind} timestamp") from None
+        check_stamp(entry.get("at"), kind)
         summary(entry.get("summary"))
         if "revision" in entry:
             entry["revision"] = revision(entry["revision"])
@@ -161,6 +180,7 @@ def load_task(path):
             raise WorkspaceError("invalid assignee map")
         obj["assignees"] = {role: assignee_label(name) for role, name in labels.items()}
     check_records(obj.get("evidence", []), "evidence", "result", RESULTS)
+    check_questions(obj.get("questions", []))
     acceptance = criteria(obj.get("acceptance"))
     for entry in obj.get("evidence", []):
         if "criterion" in entry:
@@ -229,6 +249,30 @@ def assignment_lines(task):
             *(f"- {role}: {md(labels[role])}" for role in ROLES if role in labels)]
 
 
+def pending_question(task):
+    entries = task.get("questions", [])
+    if entries and "answer" not in entries[-1]:
+        return len(entries), entries[-1]["question"]
+    return None
+
+
+def record_question(task, args):
+    entries = task.setdefault("questions", [])
+    pending = pending_question(task)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.ask is not None:
+        if args.number is not None:
+            raise WorkspaceError("--number is only for an answer")
+        if task["state"] == "done" or pending or len(entries) >= MAX_RECORDS:
+            raise WorkspaceError("cannot ask on a done task, with a pending question, or at the history limit")
+        entries.append({"question": summary(args.ask), "asked_at": stamp})
+        return f"{args.id}: pending decision #{len(entries)}"
+    if not pending or args.number != pending[0]:
+        raise WorkspaceError("answer requires --number matching the current pending question")
+    entries[-1].update(answer=summary(args.answer), answered_at=stamp)
+    return f"{args.id}: answered decision #{args.number}"
+
+
 def brief_handoff(task, rows):
     submitted = task.get("revision")
     reviews = task.get("reviews", [])
@@ -239,6 +283,10 @@ def brief_handoff(task, rows):
              "Results: latest user-recorded result per criterion for the submitted revision."
              if submitted else "Results: unlabelled evidence only; no submitted revision."]
     parts.extend(f"- #{n} ({result}): {md(criterion)}" for n, criterion, result in rows)
+    pending = pending_question(task)
+    if pending:
+        parts.extend(["", "## Pending human decision (record only)",
+                      f"- #{pending[0]}: {md(pending[1])}"])
     parts.extend(["", "## Latest review decision"])
     if reviews:
         last = reviews[-1]
@@ -267,10 +315,13 @@ def run(args):
         except FileExistsError:
             raise WorkspaceError(f"task already exists: {args.id}") from None
         return f"added {args.id}"
-    if args.command in ("list", "queue"):
+    if args.command in ("list", "queue", "decisions"):
         tasks = [load_task(p) for p in store.iterdir()
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
+        if args.command == "decisions":
+            return "\n".join(f"{t['id']}\t#{pending[0]}\t{pending[1]}" for t in tasks
+                             if (pending := pending_question(t))) or "(no pending decisions)"
         if args.command == "queue":
             entries = [task_snapshot(t, criterion_rows(t)) for t in tasks if t["state"] == "in_review"]
             if args.json:
@@ -290,7 +341,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign", "claim", "release"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -313,6 +364,8 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
+            elif args.command == "decision":
+                message = record_question(task, args)
             elif args.command == "claim":
                 if task["state"] != "ready":
                     raise WorkspaceError("claim requires task state ready")
@@ -408,6 +461,13 @@ def run(args):
             label = f" ({scope})" if scope else ""
             target = f" (revision `{e['revision']}`)" if "revision" in e else ""
             parts.append(f"- {e['at']} [{e['result']}]{label}{target}: {md(e['summary'])}")
+    if task.get("questions"):
+        parts.extend(["", "## Human decisions (user-entered records, not approvals)"])
+        for n, entry in enumerate(task["questions"], 1):
+            status = "answered" if "answer" in entry else "pending"
+            parts.append(f"- #{n} [{status}] {entry['asked_at']}: {md(entry['question'])}")
+            if "answer" in entry:
+                parts.append(f"  - {entry['answered_at']}: {md(entry['answer'])}")
     if task.get("reviews"):
         parts.extend(["", "## Review decisions (user-recorded)"])
         for r in task["reviews"]:
@@ -462,6 +522,13 @@ def main():
     evidence.add_argument("--revision", metavar="COMMIT",
                           help="full 40/64-digit hex Git ID tested; omit for unlabelled work only")
     evidence.add_argument("--summary", required=True, help="short single-line verification note")
+    commands.add_parser("decisions", help="list pending human questions by task ID (read-only)")
+    decision = commands.add_parser("decision", help="record a question or answer locally; does not change state")
+    decision.add_argument("id", metavar="ID")
+    action = decision.add_mutually_exclusive_group(required=True)
+    action.add_argument("--ask", metavar="QUESTION", help="open one question on an unfinished task")
+    action.add_argument("--answer", metavar="ANSWER", help="record the answer to the numbered pending question")
+    decision.add_argument("--number", type=int, metavar="N", help="pending question number; required with --answer")
     review = commands.add_parser("review", help="record a decision and complete or return a task in review")
     review.add_argument("id", metavar="ID")
     review.add_argument("--decision", required=True, choices=DECISIONS)
