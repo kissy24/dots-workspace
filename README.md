@@ -45,6 +45,11 @@ python3 dots.py -w "$WS" assign empty-list --role executor --clear
 ラベルは前後の空白を除いて1〜80文字の表示可能な1行で、絞り込みは大文字・小文字を区別する完全一致です。
 `handoff` と `--brief` に表示するローカルのメモで、権限・通知・起動・状態は変わりません。
 
+担当ごとの作業を別のツールで拾うには `list --role executor --assignee team-a --state ready --json`。
+`list --json` は状態を問わず、絞り込み後の一覧を `{"version":1,"tasks":[...]}` の形でID昇順に返します。
+各要素は `inspect --json` と同じ `id`、`title`、`state`、`submitted_revision`、`counts`、`assignees` のみです。未設定の担当は `null`、該当なしなら `tasks` は空配列です。
+読み取り専用で、失敗時は標準出力は空、理由は標準エラーに出し非ゼロで終了します。
+
 ## 状態を進める
 
 `python3 dots.py -w "$WS" transition empty-list in_progress` で着手し、同じ形式で

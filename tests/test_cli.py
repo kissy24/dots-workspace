@@ -42,6 +42,57 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_list_json_matches_filters_and_orders_all_states(self):
+        self.call("init")
+        def listing(*opts):
+            return json.loads(self.call("list", "--json", *opts).stdout)
+        self.assertEqual(listing(), {"version": 1, "tasks": []})
+        for key in ("z", "c", "b", "a"):
+            self.add(key)
+        for key, role in (("a", "executor"), ("b", "reviewer"), ("c", "executor")):
+            self.call("assign", key, "--role", role, "--name", "Team")
+        for key in ("b", "c", "z"):
+            self.call("transition", key, "in_progress")
+        for key in ("c", "z"):
+            self.call("transition", key, "in_review", "--revision", "c" * 40)
+        self.call("transition", "z", "done")
+        self.call("evidence", "c", "--result", "pass", "--criterion", "1",
+                  "--revision", "c" * 40, "--summary", "checked")
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in self.root.rglob("*")}
+        before = snapshot()
+        expected = []
+        keys = ("id", "title", "state", "submitted_revision", "counts", "assignees")
+        for key in ("a", "b", "c", "z"):
+            detail = json.loads(self.call("inspect", key, "--json").stdout)["task"]
+            expected.append({field: detail[field] for field in keys})
+        self.assertEqual(listing(), {"version": 1, "tasks": expected})
+        pair = ("--role", "executor", "--assignee", " Team ")
+        for flags, ids in ((pair, ["a", "c"]), (pair + ("--state", "ready"), ["a"]),
+                           (("--state", "done"), ["z"]),
+                           (("--role", "reviewer", "--assignee", "Team"), ["b"]),
+                           (("--role", "executor", "--assignee", "team"), [])):
+            with self.subTest(flags=flags):
+                self.assertEqual([entry["id"] for entry in listing(*flags)["tasks"]], ids)
+        self.assertEqual(snapshot(), before)
+
+    def test_list_json_reports_errors_without_partial_output_or_rewrites(self):
+        self.call("init")
+        self.add("a")
+        path = self.root / ".dots-workspace/task-a.json"
+        before = path.read_bytes()
+        for opts in [("--role", "reviewer"), ("--assignee", "Team"), ("--state", "bogus"),
+                     ("--role", "reviewer", "--assignee", " ")]:
+            self.assertTrue(self.call("list", "--json", *opts, ok=False).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.add("z")
+        corrupt = path.with_name("task-z.json")
+        corrupt.write_text("{bad")
+        self.assertTrue(self.call("list", "--state", "done", "--json", ok=False).stderr)
+        self.assertEqual(corrupt.read_text(), "{bad")
+        self.assertEqual(path.read_bytes(), before)
+
     def test_inspect_legacy_contract_is_read_only(self):
         self.call("init")
         self.add("sample")

@@ -200,11 +200,15 @@ def task_snapshot(task, rows):
             "counts": {**result_counts(rows), "total": len(rows)}}
 
 
+def list_entry(task, rows):
+    return {**task_snapshot(task, rows),
+            "assignees": {role: task.get("assignees", {}).get(role) for role in ROLES}}
+
+
 def inspect_task(task, rows):
     reviews = task.get("reviews", [])
     latest = reviews[-1] if reviews else None
-    return {**task_snapshot(task, rows),
-            "assignees": {role: task.get("assignees", {}).get(role) for role in ROLES},
+    return {**list_entry(task, rows),
             "criteria": [{"number": n, "text": text, "result": result}
                          for n, text, result in rows],
             "latest_review": ({key: latest.get(key) for key in ("at", "decision", "summary", "revision")}
@@ -279,6 +283,9 @@ def run(args):
             tasks = [t for t in tasks if t.get("assignees", {}).get(args.role) == name]
         if args.state is not None:
             tasks = [t for t in tasks if t["state"] == args.state]
+        if args.json:
+            entries = [list_entry(t, criterion_rows(t)) for t in tasks]
+            return json.dumps({"version": 1, "tasks": entries}, separators=(",", ":"))
         return "\n".join(f"{t['id']}\t{t['state']}\t{t['title']}" for t in tasks) or "(no tasks)"
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
@@ -399,6 +406,7 @@ def main():
     add.add_argument("--accept", metavar="CRITERION", action="append", required=True,
                      help="acceptance criterion (repeatable)")
     listing = commands.add_parser("list", help="list ID, state and title in ID order")
+    listing.add_argument("--json", action="store_true", help="print filtered task summaries as version 1 JSON")
     listing.add_argument("--state", choices=NEXT, help="only include this state")
     listing.add_argument("--role", choices=ROLES, help="role to filter (requires --assignee)")
     listing.add_argument("--assignee", metavar="LABEL", help="exact label to match (requires --role)")
