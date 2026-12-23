@@ -310,6 +310,39 @@ def brief_handoff(task, rows):
     return "\n".join(parts)
 
 
+def workspace_status(tasks):
+    """Summarize the already validated, ID-sorted records (no further reads)."""
+    counts = dict.fromkeys(NEXT, 0)
+    questions, work, reviews = [], [], []
+    for task in tasks:
+        state = task["state"]
+        counts[state] += 1
+        key = task["id"]
+        pending = pending_question(task)
+        if pending:
+            questions.append(f"- `{key}` #{pending['number']}: {md(pending['question'])}")
+        if state == "done":
+            continue
+        labels = task.get("assignees", {})
+        owners = ", ".join(f"{r}: {md(labels[r]) if r in labels else 'unassigned'}" for r in ROLES)
+        row = f"- `{key}` {md(task['title'])} ({owners})"
+        if state == "in_review":
+            entry = task_snapshot(task, criterion_rows(task))
+            c = entry["counts"]
+            target = entry["submitted_revision"]
+            revision_label = f"`{target}`" if target else "unset"
+            reviews.append(f"{row}: revision={revision_label}; pass={c['pass']}/{c['total']} "
+                           f"fail={c['fail']} not-run={c['not-run']} unverified={c['unverified']}")
+        else:
+            work.append(f"{row}: `{state}`")
+    return "\n".join(["# Workspace status", "", " ".join(f"{s}={n}" for s, n in counts.items()),
+                      "", "## Pending human questions", *(questions or ["None."]),
+                      "", "## Ready and in progress", *(work or ["None."]),
+                      "", "## In review", *(reviews or ["None."]), "",
+                      "Recorded state only, not live worker activity or review approval. "
+                      "Concurrent updates may span multiple points in time."])
+
+
 def run(args):
     if args.command == "init":
         return init(args.workspace)
@@ -322,10 +355,12 @@ def run(args):
         except FileExistsError:
             raise WorkspaceError(f"task already exists: {args.id}") from None
         return f"added {args.id}"
-    if args.command in ("list", "queue", "decisions"):
+    if args.command in ("list", "queue", "decisions", "status"):
         tasks = [load_task(p) for p in store.iterdir()
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
+        if args.command == "status":
+            return workspace_status(tasks)
         if args.command == "decisions":
             entries = [item for task in tasks if (item := pending_question(task))]
             if args.json:
@@ -496,6 +531,7 @@ def main():
     add.add_argument("--title", required=True)
     add.add_argument("--accept", metavar="CRITERION", action="append", required=True,
                      help="acceptance criterion (repeatable)")
+    commands.add_parser("status", help="show recorded workspace status in Markdown (read-only, not live activity)")
     listing = commands.add_parser("list", help="list ID, state and title in ID order")
     listing.add_argument("--json", action="store_true", help="print filtered task summaries as version 1 JSON")
     listing.add_argument("--state", choices=NEXT, help="only include this state")

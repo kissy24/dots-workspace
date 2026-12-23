@@ -42,6 +42,57 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_status_reports_questions_work_and_revision_scoped_review(self):
+        self.call("init")
+        for key in ("z", "r", "d", "a", "b"):
+            self.add(key, f"<title {key}>", "--accept", "Another")
+        self.call("claim", "z", "--executor", "dev*")
+        self.call("assign", "z", "--role", "reviewer", "--name", "<reviewer>")
+        for key in ("d", "r", "b"):
+            self.call("transition", key, "in_progress")
+            target = ("--revision", "b" * 40) if key == "r" else ()
+            self.call("transition", key, "in_review", *target)
+        self.call("decision", "d", "--ask", "Keep <old>?")
+        self.call("transition", "d", "done")
+        self.call("decision", "a", "--ask", "Answered question?")
+        self.call("decision", "a", "--answer", "Old answer", "--number", "1")
+        self.call("decision", "a", "--ask", "Now?")
+        for rev, result, number in (("a", "pass", "1"), ("b", "fail", "1"), ("a", "pass", "2")):
+            self.call("evidence", "r", "--revision", rev * 40, "--criterion", number,
+                      "--result", result, "--summary", "Test")
+        self.call("evidence", "b", "--criterion", "1", "--result", "not-run", "--summary", "Later")
+        store = self.root / ".dots-workspace"
+        def snapshot():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in store.iterdir()}
+        before = snapshot()
+        report = self.call("status").stdout
+        self.assertEqual(report, self.call("status").stdout)
+        self.assertEqual(before, snapshot())
+        self.assertIn("ready=1 in_progress=1 in_review=2 done=1", report)
+        self.assertIn("- `a` #2: Now?\n- `d` #1: Keep &lt;old&gt;?", report)
+        self.assertNotIn("Answered question", report)
+        self.assertNotIn("title d", report)
+        work, reviews = report.split("## Ready and in progress")[1].split("## In review")
+        self.assertLess(work.index("`a`"), work.index("`z`"))
+        self.assertIn("executor: unassigned, reviewer: unassigned", work)
+        self.assertIn(r"executor: dev\*, reviewer: &lt;reviewer&gt;", work)
+        self.assertLess(reviews.index("`b`"), reviews.index("`r`"))
+        self.assertIn("revision=unset; pass=0/2 fail=0 not-run=1 unverified=1", reviews)
+        self.assertIn(f"revision=`{'b' * 40}`; pass=0/2 fail=1 not-run=0 unverified=1", reviews)
+        self.assertNotIn("<title", report)
+
+    def test_status_empty_and_corrupt(self):
+        self.call("init")
+        report = self.call("status").stdout
+        self.assertIn("ready=0 in_progress=0 in_review=0 done=0", report)
+        self.assertEqual(report.count("None."), 3)
+        self.add("legacy")
+        self.assertIn("`legacy`", self.call("status").stdout)
+        bad = self.root / ".dots-workspace" / "task-z.json"
+        bad.write_text("{", encoding="utf-8")
+        self.call("status", ok=False)
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+
     def test_decision_listing_and_handoffs_do_not_change_workflow(self):
         self.call("init")
         for key in ("z", "a", "legacy"):
