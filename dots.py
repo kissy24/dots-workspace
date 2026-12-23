@@ -290,7 +290,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign", "claim"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim", "release"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -323,6 +323,18 @@ def run(args):
                 labels["executor"] = name
                 task["state"] = "in_progress"
                 message = f"{args.id}: claimed by {name} (in_progress)"
+            elif args.command == "release":
+                if task["state"] != "in_progress":
+                    raise WorkspaceError("release requires task state in_progress")
+                name = assignee_label(args.executor)
+                labels = task.get("assignees", {})
+                if labels.get("executor") != name:
+                    raise WorkspaceError("release requires the current executor label")
+                del labels["executor"]
+                if not labels:
+                    del task["assignees"]
+                task["state"] = "ready"
+                message = f"{args.id}: released by {name} (ready)"
             elif args.command == "evidence":
                 entries = task.setdefault("evidence", [])
                 if len(entries) >= MAX_RECORDS:
@@ -430,6 +442,11 @@ def main():
     claim.add_argument("id", metavar="ID")
     claim.add_argument("--executor", required=True, metavar="LABEL",
                        help="printable local label; must match any designated executor")
+    release = commands.add_parser("release", help="return a stopped executor's in-progress task to ready",
+                                  description="Return work to ready only after its executor has stopped. "
+                                              "This does not stop a worker or cancel its work.")
+    release.add_argument("id", metavar="ID")
+    release.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
     queue = commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
     queue.add_argument("--json", action="store_true", help="print a versioned JSON snapshot instead of text")
     move = commands.add_parser("transition", help="move one task to its next state")

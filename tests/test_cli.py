@@ -42,6 +42,62 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_release_after_rework_preserves_history_and_allows_reclaim(self):
+        self.call("init")
+        self.add("sample")
+        self.call("claim", "sample", "--executor", "first")
+        self.call("assign", "sample", "--role", "reviewer", "--name", "review-team")
+        self.call("evidence", "sample", "--criterion", "1", "--revision", "a" * 40,
+                  "--result", "fail", "--summary", "Missing empty state")
+        self.call("transition", "sample", "in_review", "--revision", "a" * 40)
+        self.call("review", "sample", "--decision", "request-changes", "--summary", "Try again")
+        path = self.root / ".dots-workspace/task-sample.json"
+        before = json.loads(path.read_text(encoding="utf-8"))
+        self.call("transition", "sample", "ready", ok=False)
+        self.call("release", "sample", "--executor", " first ")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                         {**before, "state": "ready", "assignees": {"reviewer": "review-team"}})
+        self.call("claim", "sample", "--executor", "second")
+        snapshot = path.read_bytes()
+        self.call("release", "sample", "--executor", "first", ok=False)
+        self.assertEqual(path.read_bytes(), snapshot)
+
+    def test_release_rejections_leave_data_unchanged(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        def reject(*opts):
+            before = path.read_bytes()
+            self.call("release", "sample", *opts, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        self.call("assign", "sample", "--role", "executor", "--name", "first")
+        reject("--executor", "first")  # ready
+        self.call("claim", "sample", "--executor", "first")
+        reject()
+        for label in ("First", "", "x" * 81):
+            reject("--executor", label)
+        lock = path.parent / ".transition-sample.lock"
+        lock.mkdir()
+        reject("--executor", "first")
+        lock.rmdir()
+        self.call("assign", "sample", "--role", "executor", "--clear")
+        reject("--executor", "first")
+        self.call("assign", "sample", "--role", "executor", "--name", "first")
+        for state in ("in_review", "done"):
+            self.call("transition", "sample", state)
+            reject("--executor", "first")
+
+    def test_competing_releases_have_one_winner(self):
+        self.call("init")
+        self.add("sample")
+        self.call("claim", "sample", "--executor", "first")
+        cmd = [sys.executable, str(CLI), "-w", str(self.root), "release", "sample", "--executor", "first"]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: subprocess.run(cmd, capture_output=True, timeout=10), range(4)))
+        self.assertEqual(sorted(p.returncode for p in results), [0, 1, 1, 1])
+        task = json.loads(self.call("inspect", "sample", "--json").stdout)["task"]
+        self.assertEqual((task["state"], task["assignees"]["executor"]), ("ready", None))
+
     def test_claim_updates_only_executor_and_state(self):
         self.call("init")
         self.add("sample")
