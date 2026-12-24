@@ -23,6 +23,9 @@ python3 dots.py -w "$WS" handoff empty-list
 
 全体の進捗は `python3 dots.py -w "$WS" status` で確認できます。状態別件数、未回答の質問、担当者、レビュー中の提出コミットと条件別件数を Markdown で表示します。読み取り専用で、実際のワーカーの稼働や承認を示すものではありません。同時更新中は、タスクごとの読み取り時点が異なる場合があります。
 
+連携ツールは `status --json` で同じ記録を一度に取得できます。形式は `{"version":1,"state_counts":{"ready":0,"in_progress":0,"in_review":0,"done":0},"pending_decisions":[],"tasks":[]}`。
+`pending_decisions` は完了タスクを含む全未回答質問（`decisions --json` と同じ項目）、`tasks` は未完了のみを ID 順に返します。各タスクは `list --json` の項目に `latest_progress` を加えます。この値は `null` または過去の自己申告 `{at,executor,summary}` で、現在の担当・稼働や承認を表しません。エラー時は標準出力が空で非ゼロ終了です。
+
 長い履歴を省いて渡すには `handoff empty-list --brief`（`show` でも可）。全条件の最新結果と直近のレビュー判断・対象を表示します。詳しい履歴を見るには `--brief` を外してください。
 
 1件をツールに渡すには `inspect empty-list --json`。どの状態でも、標準出力は次の形式のJSON 1件です。

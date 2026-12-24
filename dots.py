@@ -328,26 +328,35 @@ def brief_handoff(task, rows):
     return "\n".join(parts)
 
 
-def workspace_status(tasks):
-    """Summarize the already validated, ID-sorted records (no further reads)."""
+def status_snapshot(tasks):
+    """Project validated, ID-sorted records without rereading the workspace."""
     counts = dict.fromkeys(NEXT, 0)
-    questions, work, reviews = [], [], []
+    questions, unfinished = [], []
     for task in tasks:
-        state = task["state"]
-        counts[state] += 1
-        key = task["id"]
-        pending = pending_question(task)
-        if pending:
-            questions.append(f"- `{key}` #{pending['number']}: {md(pending['question'])}")
-        if state == "done":
-            continue
-        labels = task.get("assignees", {})
-        owners = ", ".join(f"{r}: {md(labels[r]) if r in labels else 'unassigned'}" for r in ROLES)
-        row = f"- `{key}` {md(task['title'])} ({owners})"
-        last = (f"\n  - Last recorded progress (historical, not live): {progress_text(task['progress'][-1])}"
-                if task.get("progress") else "")
+        counts[task["state"]] += 1
+        if pending := pending_question(task):
+            questions.append(pending)
+        if task["state"] != "done":
+            reports = task.get("progress", [])
+            latest = ({k: reports[-1][k] for k in ("at", "executor", "summary")}
+                      if reports else None)
+            unfinished.append({**list_entry(task, criterion_rows(task)), "latest_progress": latest})
+    return {"version": 1, "state_counts": counts, "pending_decisions": questions, "tasks": unfinished}
+
+
+def workspace_status(snapshot):
+    counts = snapshot["state_counts"]
+    questions = [f"- `{q['task_id']}` #{q['number']}: {md(q['question'])}"
+                 for q in snapshot["pending_decisions"]]
+    work, reviews = [], []
+    for entry in snapshot["tasks"]:
+        state = entry["state"]
+        labels = entry["assignees"]
+        owners = ", ".join(f"{r}: {md(labels[r]) if labels[r] is not None else 'unassigned'}" for r in ROLES)
+        row = f"- `{entry['id']}` {md(entry['title'])} ({owners})"
+        last = (f"\n  - Last recorded progress (historical, not live): {progress_text(entry['latest_progress'])}"
+                if entry["latest_progress"] else "")
         if state == "in_review":
-            entry = task_snapshot(task, criterion_rows(task))
             c = entry["counts"]
             target = entry["submitted_revision"]
             revision_label = f"`{target}`" if target else "unset"
@@ -380,7 +389,10 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "status":
-            return workspace_status(tasks)
+            snapshot = status_snapshot(tasks)
+            if args.json:
+                return json.dumps(snapshot, separators=(",", ":"))
+            return workspace_status(snapshot)
         if args.command == "decisions":
             entries = [item for task in tasks if (item := pending_question(task))]
             if args.json:
@@ -566,7 +578,8 @@ def main():
     add.add_argument("--title", required=True)
     add.add_argument("--accept", metavar="CRITERION", action="append", required=True,
                      help="acceptance criterion (repeatable)")
-    commands.add_parser("status", help="show recorded workspace status in Markdown (read-only, not live activity)")
+    status = commands.add_parser("status", help="show recorded workspace status in Markdown (read-only, not live activity)")
+    status.add_argument("--json", action="store_true", help="print recorded workspace status as version 1 JSON")
     listing = commands.add_parser("list", help="list ID, state and title in ID order")
     listing.add_argument("--json", action="store_true", help="print filtered task summaries as version 1 JSON")
     listing.add_argument("--state", choices=NEXT, help="only include this state")

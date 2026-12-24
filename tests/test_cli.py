@@ -42,6 +42,52 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_status_json_combines_open_work_and_all_pending_decisions(self):
+        self.call("init")
+        counts = dict.fromkeys(("ready", "in_progress", "in_review", "done"), 0)
+        def report():
+            return json.loads(self.call("status", "--json").stdout)
+        self.assertEqual(report(), {"version": 1, "state_counts": counts, "tasks": [], "pending_decisions": []})
+        for key in ("z", "x", "b", "a"):
+            self.add(key)
+        self.call("claim", "x", "--executor", "old")
+        for msg in ("old update", "日本語の報告"):
+            self.call("progress", "x", "--executor", "old", "--summary", msg)
+        self.call("release", "x", "--executor", "old")
+        self.call("claim", "x", "--executor", "new")
+        for key in ("a", "z"):
+            self.call("decision", key, "--ask", "続けますか？")
+        for key in ("z", "b"):
+            self.call("transition", key, "in_progress")
+            self.call("transition", key, "in_review", "--revision", "b" * 40)
+        self.call("evidence", "b", "--criterion", "1", "--revision", "a" * 40,
+                  "--result", "pass", "--summary", "other submission")
+        self.call("transition", "z", "done")
+        store = self.root / ".dots-workspace"
+        def files():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()}
+        before = files()
+        progress = json.loads(before["task-x.json"][0])["progress"][-1]
+        expected = [{**t, "latest_progress": progress if t["id"] == "x" else None}
+                    for t in json.loads(self.call("list", "--json").stdout)["tasks"] if t["state"] != "done"]
+        result = report()
+        self.assertEqual(result, {"version": 1, "state_counts": dict.fromkeys(counts, 1),
+                                  "tasks": expected, "pending_decisions":
+                                      json.loads(self.call("decisions", "--json").stdout)["decisions"]})
+        self.assertEqual([t["id"] for t in result["tasks"]], ["a", "b", "x"])
+        self.assertEqual(result["tasks"][1]["counts"]["unverified"], 1)
+        self.assertEqual([q["task_id"] for q in result["pending_decisions"]], ["a", "z"])
+        self.assertEqual(files(), before)
+
+    def test_status_json_does_not_emit_partial_results_on_corruption(self):
+        self.call("init")
+        self.add("a")
+        self.add("z")
+        p = self.root / ".dots-workspace/task-z.json"
+        p.write_bytes(b"{")
+        self.call("status", "--json", ok=False)
+        self.assertEqual(p.read_bytes(), b"{")
+
     def test_progress_legacy_and_history_after_executor_change(self):
         self.call("init")
         self.add("sample")
