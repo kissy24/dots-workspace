@@ -42,6 +42,86 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_feedback_during_work_and_after_completion(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        cmd = ("feedback", "sample", "--from", " 評価<1> ", "--observation")
+        self.assertNotIn("feedback", self.call("handoff", "sample").stdout)
+        self.call(*cmd, "not started", "--suggestion", "wait", ok=False)
+        for n, state in enumerate(("in_progress", "in_review", "done"), 1):
+            self.call("transition", "sample", state)
+            before = json.loads(path.read_bytes())
+            snapshot = self.call("inspect", "sample", "--json").stdout
+            self.call(*cmd, f"observed <{n}>", "--suggestion", f"*try {n}*")
+            after = json.loads(path.read_bytes())
+            records = after.pop("feedback")
+            self.assertEqual(records[:-1], before.pop("feedback", []))
+            self.assertEqual(after, before)
+            self.assertEqual(records[-1]["state"], state)
+            self.assertEqual(records[-1]["source"], "評価<1>")
+            self.assertRegex(records[-1]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+            self.assertEqual(self.call("inspect", "sample", "--json").stdout, snapshot)
+        raw = path.read_bytes(), path.stat().st_mtime_ns
+        full = self.call("handoff", "sample").stdout
+        brief = self.call("handoff", "sample", "--brief").stdout
+        self.assertEqual(raw, (path.read_bytes(), path.stat().st_mtime_ns))
+        for view in (full, brief):
+            self.assertIn("not instructions, evidence or approval", view)
+            self.assertIn("[done] From: 評価&lt;1&gt;", view)
+            self.assertIn("observed &lt;3&gt;", view)
+            self.assertIn(r"\*try 3\*", view)
+        self.assertIn("observed &lt;1&gt;", full)
+        self.assertNotIn("observed &lt;2&gt;", brief)
+        self.assertNotIn("observed &lt;1&gt;", brief)
+
+    def test_feedback_rejections_and_invalid_stored_record(self):
+        self.call("init")
+        self.add("sample")
+        self.call("transition", "sample", "in_progress")
+        path = self.root / ".dots-workspace/task-sample.json"
+        def record(source="test", observation="obs", suggestion="try", ok=False):
+            return self.call("feedback", "sample", "--from", source, "--observation", observation,
+                             "--suggestion", suggestion, ok=ok)
+        before = path.read_bytes()
+        for args in ((" " ,), ("x" * 81,), ("test", "a\nb"), ("test", "a", "x" * 1001)):
+            record(*args)
+            self.assertEqual(path.read_bytes(), before)
+        lock = path.parent / ".transition-sample.lock"
+        lock.mkdir()
+        self.assertIn("busy", record().stderr)
+        lock.rmdir()
+        record(ok=True)
+        task = json.loads(path.read_bytes())
+        good = task["feedback"][0]
+        for bad in ([good] * 100, [dict(good, state="ready")], [dict(good, source=None)],
+                    [dict(good, at="invalid")], [dict(good, observation="")], {}, [None]):
+            task["feedback"] = bad
+            path.write_text(json.dumps(task))
+            before = path.read_bytes()
+            record()
+            self.assertEqual(path.read_bytes(), before)
+            if len(bad) != 100:
+                self.call("handoff", "sample", ok=False)
+
+    def test_feedback_concurrent_writes_preserve_each_success(self):
+        self.call("init")
+        self.add("sample")
+        self.call("transition", "sample", "in_progress")
+        def attempt(i):
+            args = [sys.executable, str(CLI), "-w", str(self.root), "feedback", "sample",
+                    "--from", "tester", "--observation", f"item{i}", "--suggestion", "try"]
+            p = subprocess.run(args, capture_output=True, text=True, timeout=10)
+            if p.returncode:
+                self.assertIn("busy", p.stderr)
+            return p.returncode
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(attempt, range(4)))
+        expected = sorted(f"item{i}" for i, rc in enumerate(outcomes) if rc == 0)
+        self.assertTrue(expected)
+        task = json.loads((self.root / ".dots-workspace/task-sample.json").read_bytes())
+        self.assertEqual(expected, sorted(r["observation"] for r in task["feedback"]))
+
     def test_context_round_trip_in_handoffs_only(self):
         self.call("init")
         self.add("sample")

@@ -43,10 +43,10 @@ def line(value, label):
     return value.strip()
 
 
-def assignee_label(value):
-    label = line(value, "assignee")
+def assignee_label(value, field="assignee"):
+    label = line(value, field)
     if len(label) > 80:
-        raise WorkspaceError("assignee exceeds 80 characters")
+        raise WorkspaceError(f"{field} exceeds 80 characters")
     return label
 
 
@@ -147,6 +147,35 @@ def check_progress(entries):
         check_stamp(entry.get("at"), "progress")
 
 
+FEEDBACK_STATES = ("in_progress", "in_review", "done")
+
+
+def check_feedback(entries):
+    if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
+        raise WorkspaceError("invalid feedback history")
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("state") not in FEEDBACK_STATES:
+            raise WorkspaceError("invalid feedback record")
+        assignee_label(entry.get("source"), "source")
+        summary(entry.get("observation"), "observation")
+        summary(entry.get("suggestion"), "suggestion")
+        check_stamp(entry.get("at"), "feedback")
+
+
+def feedback_lines(task, *, brief=False):
+    records = task.get("feedback", [])
+    if not records:
+        return []
+    heading = "Latest process feedback" if brief else "Process feedback"
+    lines = ["", f"## {heading} (record only)",
+             "Unauthenticated source labels; suggestions are not instructions, evidence or approval."]
+    for record in records[-1:] if brief else records:
+        lines.extend([f"- {md(record['at'])} [{record['state']}] From: {md(record['source'])}",
+                      f"  - Observation: {md(record['observation'])}",
+                      f"  - Suggestion: {md(record['suggestion'])}"])
+    return lines
+
+
 def check_questions(entries):
     if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
         raise WorkspaceError("invalid decision history")
@@ -194,6 +223,7 @@ def load_task(path):
         obj["assignees"] = {role: assignee_label(name) for role, name in labels.items()}
     check_records(obj.get("evidence", []), "evidence", "result", RESULTS)
     check_progress(obj.get("progress", []))
+    check_feedback(obj.get("feedback", []))
     check_questions(obj.get("questions", []))
     acceptance = criteria(obj.get("acceptance"))
     for entry in obj.get("evidence", []):
@@ -308,6 +338,7 @@ def brief_handoff(task, rows):
              "Results: latest user-recorded result per criterion for the submitted revision."
              if submitted else "Results: unlabelled evidence only; no submitted revision."]
     parts.extend(f"- #{n} ({result}): {md(criterion)}" for n, criterion, result in rows)
+    parts.extend(feedback_lines(task, brief=True))
     if reports := task.get("progress"):
         parts.extend(["", "## Last recorded progress (historical, not live)", progress_text(reports[-1])])
     pending = pending_question(task)
@@ -427,7 +458,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress", "feedback"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -450,6 +481,17 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
+            elif args.command == "feedback":
+                if task["state"] not in FEEDBACK_STATES:
+                    raise WorkspaceError("feedback requires started work")
+                records = task.setdefault("feedback", [])
+                if len(records) >= MAX_RECORDS:
+                    raise WorkspaceError(f"limit of {MAX_RECORDS} feedback records reached")
+                records.append({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "state": task["state"], "source": assignee_label(args.source, "source"),
+                                "observation": summary(args.observation, "observation"),
+                                "suggestion": summary(args.suggestion, "suggestion")})
+                message = f"feedback recorded: {args.id}"
             elif args.command == "progress":
                 if task["state"] != "in_progress":
                     raise WorkspaceError("progress requires task state in_progress")
@@ -563,6 +605,7 @@ def run(args):
     if task.get("progress"):
         parts.extend(["", "## Recorded progress (historical, not live)"])
         parts.extend(f"- {progress_text(entry)}" for entry in task["progress"])
+    parts.extend(feedback_lines(task))
     if task.get("questions"):
         parts.extend(["", "## Human decisions (user-entered records, not approvals)"])
         for n, entry in enumerate(task["questions"], 1):
@@ -612,6 +655,11 @@ def main():
                                               "This does not stop a worker or cancel its work.")
     release.add_argument("id", metavar="ID")
     release.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
+    feedback = commands.add_parser("feedback", help="record a process observation and suggestion (not approval)")
+    feedback.add_argument("id", metavar="ID")
+    feedback.add_argument("--from", dest="source", required=True, metavar="LABEL", help="unauthenticated source label")
+    feedback.add_argument("--observation", required=True, metavar="TEXT", help="what was observed in the process")
+    feedback.add_argument("--suggestion", required=True, metavar="TEXT", help="suggested improvement (record only)")
     progress = commands.add_parser("progress", help="record a progress note, not evidence or live activity")
     progress.add_argument("id", metavar="ID")
     progress.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
