@@ -42,6 +42,79 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_progress_legacy_and_history_after_executor_change(self):
+        self.call("init")
+        self.add("sample")
+        self.call("claim", "sample", "--executor", "dev*")
+        def report(msg):
+            self.call("progress", "sample", "--executor", " dev* ", "--summary", msg)
+        before = self.call("inspect", "sample", "--json").stdout
+        report("First report")
+        report("Updated <text>")
+        self.assertEqual(self.call("inspect", "sample", "--json").stdout, before)
+        self.call("release", "sample", "--executor", "dev*")
+        self.call("claim", "sample", "--executor", "other")
+        history = self.call("handoff", "sample").stdout
+        self.assertLess(history.index("First report"), history.index("Updated &lt;text&gt;"))
+        for cmd in (("handoff", "sample", "--brief"), ("status",)):
+            text = self.call(*cmd).stdout
+            self.assertIn("historical, not live", text)
+            self.assertIn(r"(dev\*): Updated &lt;text&gt;", text)
+            self.assertRegex(text, r"T\d\d:\d\d:\d\dZ")
+            self.assertNotIn("First report", text)
+            self.assertIn("executor: other", text)
+
+    def test_progress_rejections_and_limit_do_not_mutate(self):
+        self.call("init")
+        self.add("sample")
+        path = self.root / ".dots-workspace/task-sample.json"
+        def reject(label="dev", msg="note"):
+            before = path.read_bytes()
+            self.call("progress", "sample", "--executor", label, "--summary", msg, ok=False)
+            self.assertEqual(path.read_bytes(), before)
+        reject()
+        self.call("transition", "sample", "in_progress")
+        reject()
+        self.call("assign", "sample", "--role", "executor", "--name", "dev")
+        reject("Dev")
+        reject(msg="multi\nline")
+        reject(msg="x" * 1001)
+        data = json.loads(path.read_bytes())
+        data["progress"] = [{"at": "2026-01-01T00:00:00Z", "executor": "old", "summary": "saved"}] * 99
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.call("progress", "sample", "--executor", "dev", "--summary", "hundredth")
+        self.assertEqual(len(json.loads(path.read_bytes())["progress"]), 100)
+        reject()
+        self.call("transition", "sample", "in_review")
+        reject()
+        self.call("transition", "sample", "done")
+        reject()
+        data["progress"] = [{}]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.call("status", ok=False)
+
+    def test_competing_progress_reports_do_not_lose_successes(self):
+        self.call("init")
+        self.add("sample")
+        self.call("claim", "sample", "--executor", "dev")
+        base = [sys.executable, str(CLI), "-w", str(self.root), "progress", "sample",
+                "--executor", "dev", "--summary"]
+        notes = [f"update {n}" for n in range(4)]
+        procs = [subprocess.Popen(base + [note], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  encoding="utf-8") for note in notes]
+        retries = []
+        for note, proc in zip(notes, procs):
+            out, err = proc.communicate(timeout=10)
+            if proc.returncode != 0:
+                self.assertIn("busy", err)
+                self.assertEqual(out, "")
+                retries.append(note)
+        for note in retries:
+            self.call("progress", "sample", "--executor", "dev", "--summary", note)
+        task = json.loads((self.root / ".dots-workspace/task-sample.json").read_bytes())
+        self.assertCountEqual([report["summary"] for report in task["progress"]], notes)
+        self.assertEqual(task["state"], "in_progress")
+
     def test_status_reports_questions_work_and_revision_scoped_review(self):
         self.call("init")
         for key in ("z", "r", "d", "a", "b"):

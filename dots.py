@@ -136,6 +136,17 @@ def check_stamp(value, kind):
         raise WorkspaceError(f"invalid {kind} timestamp") from None
 
 
+def check_progress(entries):
+    if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
+        raise WorkspaceError("invalid progress history")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise WorkspaceError("invalid progress report")
+        assignee_label(entry.get("executor"))
+        summary(entry.get("summary"))
+        check_stamp(entry.get("at"), "progress")
+
+
 def check_questions(entries):
     if not isinstance(entries, list) or len(entries) > MAX_RECORDS:
         raise WorkspaceError("invalid decision history")
@@ -180,6 +191,7 @@ def load_task(path):
             raise WorkspaceError("invalid assignee map")
         obj["assignees"] = {role: assignee_label(name) for role, name in labels.items()}
     check_records(obj.get("evidence", []), "evidence", "result", RESULTS)
+    check_progress(obj.get("progress", []))
     check_questions(obj.get("questions", []))
     acceptance = criteria(obj.get("acceptance"))
     for entry in obj.get("evidence", []):
@@ -249,6 +261,10 @@ def assignment_lines(task):
             *(f"- {role}: {md(labels[role])}" for role in ROLES if role in labels)]
 
 
+def progress_text(entry):
+    return f"{md(entry['at'])} ({md(entry['executor'])}): {md(entry['summary'])}"
+
+
 def pending_question(task):
     entries = task.get("questions", [])
     if entries and "answer" not in entries[-1]:
@@ -284,6 +300,8 @@ def brief_handoff(task, rows):
              "Results: latest user-recorded result per criterion for the submitted revision."
              if submitted else "Results: unlabelled evidence only; no submitted revision."]
     parts.extend(f"- #{n} ({result}): {md(criterion)}" for n, criterion, result in rows)
+    if reports := task.get("progress"):
+        parts.extend(["", "## Last recorded progress (historical, not live)", progress_text(reports[-1])])
     pending = pending_question(task)
     if pending:
         parts.extend(["", "## Pending human decision (record only)",
@@ -326,15 +344,17 @@ def workspace_status(tasks):
         labels = task.get("assignees", {})
         owners = ", ".join(f"{r}: {md(labels[r]) if r in labels else 'unassigned'}" for r in ROLES)
         row = f"- `{key}` {md(task['title'])} ({owners})"
+        last = (f"\n  - Last recorded progress (historical, not live): {progress_text(task['progress'][-1])}"
+                if task.get("progress") else "")
         if state == "in_review":
             entry = task_snapshot(task, criterion_rows(task))
             c = entry["counts"]
             target = entry["submitted_revision"]
             revision_label = f"`{target}`" if target else "unset"
             reviews.append(f"{row}: revision={revision_label}; pass={c['pass']}/{c['total']} "
-                           f"fail={c['fail']} not-run={c['not-run']} unverified={c['unverified']}")
+                           f"fail={c['fail']} not-run={c['not-run']} unverified={c['unverified']}{last}")
         else:
-            work.append(f"{row}: `{state}`")
+            work.append(f"{row}: `{state}`{last}")
     return "\n".join(["# Workspace status", "", " ".join(f"{s}={n}" for s, n in counts.items()),
                       "", "## Pending human questions", *(questions or ["None."]),
                       "", "## Ready and in progress", *(work or ["None."]),
@@ -385,7 +405,7 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -408,6 +428,18 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
+            elif args.command == "progress":
+                if task["state"] != "in_progress":
+                    raise WorkspaceError("progress requires task state in_progress")
+                name = assignee_label(args.executor)
+                if name != task.get("assignees", {}).get("executor"):
+                    raise WorkspaceError("progress requires the current executor label")
+                reports = task.setdefault("progress", [])
+                if len(reports) >= MAX_RECORDS:
+                    raise WorkspaceError(f"limit of {MAX_RECORDS} progress reports reached")
+                reports.append({"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "executor": name, "summary": summary(args.summary)})
+                message = f"progress recorded: {args.id}"
             elif args.command == "decision":
                 message = record_question(task, args)
             elif args.command == "claim":
@@ -505,6 +537,9 @@ def run(args):
             label = f" ({scope})" if scope else ""
             target = f" (revision `{e['revision']}`)" if "revision" in e else ""
             parts.append(f"- {e['at']} [{e['result']}]{label}{target}: {md(e['summary'])}")
+    if task.get("progress"):
+        parts.extend(["", "## Recorded progress (historical, not live)"])
+        parts.extend(f"- {progress_text(entry)}" for entry in task["progress"])
     if task.get("questions"):
         parts.extend(["", "## Human decisions (user-entered records, not approvals)"])
         for n, entry in enumerate(task["questions"], 1):
@@ -552,6 +587,10 @@ def main():
                                               "This does not stop a worker or cancel its work.")
     release.add_argument("id", metavar="ID")
     release.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
+    progress = commands.add_parser("progress", help="record a progress note, not evidence or live activity")
+    progress.add_argument("id", metavar="ID")
+    progress.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
+    progress.add_argument("--summary", required=True, help="short single-line progress report")
     queue = commands.add_parser("queue", help="list tasks in review with per-criterion result counts (read-only)")
     queue.add_argument("--json", action="store_true", help="print a versioned JSON snapshot instead of text")
     move = commands.add_parser("transition", help="move one task to its next state")
