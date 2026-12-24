@@ -21,6 +21,8 @@ python3 dots.py -w "$WS" handoff empty-list
 
 `init` は既存データを上書きせず、`add` は同じ ID があれば停止します。新しいタスクの状態は `ready`。引き継ぎは標準出力だけに表示され、自動送信されません。詳細は `python3 dots.py --help`。
 
+依頼の背景や対象外の範囲も引き継ぐには、作成時に `add` に `--context "今回は表示のみ。保存形式は変えない"` を加えます。前後の空白を除いて1〜1000文字の表示可能な1行をそのまま記録し、`handoff` と `handoff --brief` に表示します。既存タスクの背景を後から書き換えるコマンドはありません。
+
 全体の進捗は `python3 dots.py -w "$WS" status` で確認できます。状態別件数、未回答の質問、担当者、レビュー中の提出コミットと条件別件数を Markdown で表示します。読み取り専用で、実際のワーカーの稼働や承認を示すものではありません。同時更新中は、タスクごとの読み取り時点が異なる場合があります。
 
 連携ツールは `status --json` で同じ記録を一度に取得できます。形式は `{"version":1,"state_counts":{"ready":0,"in_progress":0,"in_review":0,"done":0},"pending_decisions":[],"tasks":[]}`。

@@ -42,6 +42,53 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_context_round_trip_in_handoffs_only(self):
+        self.call("init")
+        self.add("sample")
+        store = self.root / ".dots-workspace"
+        path = store / "task-sample.json"
+        legacy = path.read_bytes()
+        self.assertNotIn("context", json.loads(legacy))
+        views = [("handoff", "sample"), ("show", "sample", "--brief")]
+        old = [self.call(*args).stdout for args in views]
+        reports = [("inspect", "sample", "--json"), ("list", "--json"), ("status", "--json")]
+        structures = [self.call(*args).stdout for args in reports]
+        # Recreate the same task in a fresh workspace so a byte comparison detects
+        # any incidental output change besides the context section.
+        self.root = self.root.parent / "context-workspace"
+        self.call("init")
+        literal = "@absent.txt <limit> *text*"
+        rendered = "\n## Task context (user-entered)\n@absent\\.txt &lt;limit&gt; \\*text\\*\n"
+        self.add("sample", "日本語のサンプル", "--context", " " + literal + " ")
+        path = self.root / ".dots-workspace" / "task-sample.json"
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["context"], literal)
+        for args, baseline in zip(views, old):
+            result = self.call(*args).stdout
+            self.assertEqual(result.count(rendered), 1)
+            self.assertEqual(result.replace(rendered, ""), baseline)
+        self.assertEqual([self.call(*args).stdout for args in reports], structures)
+        before = path.read_bytes()
+        self.add("sample", "Other", "--context", "replacement", ok=False)
+        self.assertEqual(path.read_bytes(), before)
+        self.call("claim", "sample", "--executor", "worker")
+        self.assertIn(rendered, self.call("handoff", "sample", "--brief").stdout)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["context"], literal)
+
+    def test_context_bounds_and_invalid_stored_value(self):
+        self.call("init")
+        for value in ("", "   ", "two\nlines", "\tbad", "x" * 1001):
+            self.assertIn("context", self.add("invalid", "title", "--context", value, ok=False).stderr)
+        store = self.root / ".dots-workspace"
+        self.assertEqual(list(store.glob("task-*.json")), [])
+        self.add("limit", "title", "--context", "日" * 1000)
+        path = store / "task-limit.json"
+        task = json.loads(path.read_bytes())
+        task["context"] = None
+        path.write_text(json.dumps(task), encoding="utf-8")
+        before = path.read_bytes()
+        self.assertIn("context", self.call("transition", "limit", "in_progress", ok=False).stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_status_json_combines_open_work_and_all_pending_decisions(self):
         self.call("init")
         counts = dict.fromkeys(("ready", "in_progress", "in_review", "done"), 0)
