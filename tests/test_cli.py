@@ -42,6 +42,56 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_feedbacks_sorted_filtered_historical_records(self):
+        self.call("init")
+        for key in ("z", "a", "legacy"):
+            self.add(key)
+        def record(key, name):
+            self.call("feedback", key, "--from", name, "--observation", "<observed>",
+                      "--suggestion", "*try*")
+        self.call("claim", "z", "--executor", "worker")
+        record("z", "評価<1>")
+        self.call("release", "z", "--executor", "worker")
+        self.call("transition", "a", "in_progress")
+        record("a", "other")
+        for state in ("in_review", "done"):
+            self.call("transition", "a", state)
+        record("a", "評価<1>")
+        store = self.root / ".dots-workspace"
+        def snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()}
+        before = snapshot()
+        entries = []
+        for key in ("a", "z"):
+            for n, rec in enumerate(json.loads(before[f"task-{key}.json"][0])["feedback"], 1):
+                entries.append({"task_id": key, "number": n, **rec})
+        def report(*flags):
+            return json.loads(self.call("feedbacks", "--json", *flags).stdout)
+        self.assertEqual(report(), {"version": 1, "feedback": entries})
+        self.assertEqual([e["state"] for e in entries], ["in_progress", "done", "in_progress"])
+        self.assertEqual(report("--from", " 評価<1> ")["feedback"], entries[1:])
+        self.assertEqual(report("--from", "Other")["feedback"], [])
+        view = self.call("feedbacks", "--from", "評価<1>").stdout
+        self.assertIn("not instructions", view)
+        self.assertLess(view.index("`a` #2"), view.index("`z` #1"))
+        for escaped in ("評価&lt;1&gt;", "&lt;observed&gt;", r"\*try\*"):
+            self.assertIn(escaped, view)
+        self.assertEqual(snapshot(), before)
+
+    def test_feedbacks_empty_invalid_and_corrupt(self):
+        self.call("init")
+        self.assertEqual(json.loads(self.call("feedbacks", "--json").stdout), {"version": 1, "feedback": []})
+        self.assertIn("(no feedback)", self.call("feedbacks").stdout)
+        self.call("feedbacks", "--from", " ", ok=False)
+        self.add("a")
+        self.call("claim", "a", "--executor", "worker")
+        self.call("feedback", "a", "--from", "reviewer", "--observation", "obs", "--suggestion", "try")
+        path = self.root / ".dots-workspace/task-z.json"
+        path.write_bytes(b"{")
+        for flags in ((), ("--json", "--from", "reviewer")):
+            self.call("feedbacks", *flags, ok=False)
+        self.assertEqual(path.read_bytes(), b"{")
+
     def test_feedback_during_work_and_after_completion(self):
         self.call("init")
         self.add("sample")

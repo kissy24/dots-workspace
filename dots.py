@@ -162,6 +162,25 @@ def check_feedback(entries):
         check_stamp(entry.get("at"), "feedback")
 
 
+def workspace_feedback(tasks, source, as_json):
+    label = assignee_label(source, "source") if source is not None else None
+    entries = []
+    for task in tasks:
+        for number, rec in enumerate(task.get("feedback", []), 1):
+            if label is None or rec["source"].strip() == label:
+                entries.append({"task_id": task["id"], "number": number,
+                                **{k: rec[k] for k in ("at", "state", "source", "observation", "suggestion")}})
+    if as_json:
+        return json.dumps({"version": 1, "feedback": entries}, separators=(",", ":"))
+    lines = ["# Workspace feedback (record only)", "",
+             "Unauthenticated source labels; suggestions are not instructions, evidence or approval.", ""]
+    for rec in entries:
+        lines.extend([f"- `{rec['task_id']}` #{rec['number']} {md(rec['at'])} [{rec['state']}] From: {md(rec['source'])}",
+                      f"  - Observation: {md(rec['observation'])}",
+                      f"  - Suggestion: {md(rec['suggestion'])}"])
+    return "\n".join(lines if entries else [*lines, "(no feedback)"])
+
+
 def feedback_lines(task, *, brief=False):
     records = task.get("feedback", [])
     if not records:
@@ -425,10 +444,12 @@ def run(args):
         except FileExistsError:
             raise WorkspaceError(f"task already exists: {args.id}") from None
         return f"added {args.id}"
-    if args.command in ("list", "queue", "decisions", "status"):
+    if args.command in ("list", "queue", "decisions", "status", "feedbacks"):
         tasks = [load_task(p) for p in store.iterdir()
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
+        if args.command == "feedbacks":
+            return workspace_feedback(tasks, args.source, args.json)
         if args.command == "status":
             snapshot = status_snapshot(tasks)
             if args.json:
@@ -655,6 +676,9 @@ def main():
                                               "This does not stop a worker or cancel its work.")
     release.add_argument("id", metavar="ID")
     release.add_argument("--executor", required=True, metavar="LABEL", help="exact current executor label")
+    feedbacks = commands.add_parser("feedbacks", help="list recorded process feedback across tasks (read-only)")
+    feedbacks.add_argument("--from", dest="source", metavar="LABEL", help="match an exact source label")
+    feedbacks.add_argument("--json", action="store_true", help="print version 1 feedback records")
     feedback = commands.add_parser("feedback", help="record a process observation and suggestion (not approval)")
     feedback.add_argument("id", metavar="ID")
     feedback.add_argument("--from", dest="source", required=True, metavar="LABEL", help="unauthenticated source label")
