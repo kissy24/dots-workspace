@@ -291,6 +291,50 @@ def load_task(path):
             "acceptance": acceptance}
 
 
+def diagnostic_reason(exc):
+    if isinstance(exc, WorkspaceError):
+        return str(exc)
+    if isinstance(exc, OSError):
+        return exc.strerror or "cannot read workspace entry"
+    return "JSON exceeds parser limits"
+
+
+def doctor(root):
+    # Only inspect this store's direct children. Artifact names are hints, not locks we own.
+    try:
+        if root.is_symlink():
+            raise WorkspaceError("selected workspace is a symbolic link")
+        store = open_store(root)
+        entries = sorted(store.iterdir(), key=lambda path: path.name)
+    except (ValueError, OSError, RecursionError) as exc:
+        raise WorkspaceError("cannot inspect workspace: " + json.dumps(diagnostic_reason(exc))) from None
+
+    valid = 0
+    errors, artifacts = [], []
+    for path in entries:
+        name = path.name
+        if name.startswith("task-") and name.endswith(".json"):
+            try:
+                load_task(path)
+            except (ValueError, OSError, RecursionError) as exc:
+                errors.append(f"invalid {json.dumps(name)}: {json.dumps(diagnostic_reason(exc))}")
+            else:
+                valid += 1
+        elif (name.startswith(".draft-") or
+              re.fullmatch(rf"\.transition-{ID.pattern}\.lock", name)):
+            artifacts.append(json.dumps(name))
+
+    lines = [f"Task records: {valid} valid, {len(errors)} invalid.", *errors]
+    if artifacts:
+        lines.append(f"Warning: {len(artifacts)} write artifact(s) observed. These may reflect "
+                     "concurrent or interrupted writes; worker status is unknown.")
+        lines.extend("  " + name for name in artifacts)
+    result = "\n".join(lines)
+    if errors:
+        raise WorkspaceError(result)
+    return result
+
+
 def md(text):
     # Task content is text, not Markdown or HTML supplied by a task author.
     return re.sub(r"([\\`*_{\[\]}~|#+.!()=\-])", r"\\\1", html.escape(text, quote=False))
@@ -467,6 +511,8 @@ def workspace_status(snapshot):
 def run(args):
     if args.command == "init":
         return init(args.workspace)
+    if args.command == "doctor":
+        return doctor(args.workspace)
     store = open_store(args.workspace)
     if args.command == "add":
         task = {"version": FORMAT, "id": check_id(args.id), "state": "ready",
@@ -699,6 +745,9 @@ def main():
                    help="directory containing private workspace data (required)")
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="initialize once, without replacing existing data")
+    commands.add_parser("doctor", help="validate workspace records without changing them",
+                        description="Check the marker and every task record. Write artifacts are "
+                                    "reported by name only; never remove a lock until its worker has stopped.")
     add = commands.add_parser("add", help="add a ready task under a unique ID")
     add.add_argument("id", metavar="ID")
     add.add_argument("--title", required=True)

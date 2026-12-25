@@ -42,6 +42,93 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_doctor_missing_marker_and_legacy_record(self):
+        error = self.call("doctor", ok=False)
+        self.assertIn("workspace not initialized", error.stderr)
+        self.assertFalse(self.root.exists())
+        self.call("init")
+        self.assertEqual(self.call("doctor").stdout, "Task records: 0 valid, 0 invalid.\n")
+        self.add("legacy")
+        store = self.root / ".dots-workspace"
+        original = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()}
+        self.assertEqual(self.call("doctor").stdout, "Task records: 1 valid, 0 invalid.\n")
+        self.assertEqual(original, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()})
+        marker = store / "workspace.json"
+        marker.write_text('{"version":1,"kind":"wrong"}')
+        (store / "task-broken.json").write_text("broken")
+        err = self.call("doctor", ok=False).stderr
+        self.assertIn("invalid workspace marker", err)
+        self.assertNotIn("task-broken", err)
+
+    def test_doctor_reports_all_invalid_files_in_order(self):
+        self.call("init")
+        self.add("ok")
+        store = self.root / ".dots-workspace"
+        (store / "task-z.json").write_text("not json")
+        (store / "task-a.json").write_text('{"version":1,"id":"a","state":"unknown"}')
+        (store / ".transition-ok.lock").write_bytes(b"private")
+        err = self.call("doctor", ok=False).stderr
+        self.assertIn("1 valid, 2 invalid", err)
+        self.assertLess(err.index("task-a.json"), err.index("task-z.json"))
+        self.assertIn("invalid task identity or state", err)
+        self.assertIn("unreadable JSON", err)
+        self.assertIn(".transition-ok.lock", err)
+        self.assertNotIn("private", err)
+
+    def test_doctor_warns_only_about_observed_artifact_names(self):
+        self.call("init")
+        store = self.root / ".dots-workspace"
+        names = [".draft-x", ".transition-x.lock", ".transition-INVALID.lock", "other"]
+        for name in names:
+            (store / name).mkdir()
+            (store / name / "task-bad.json").write_text("private")
+        out = self.call("doctor").stdout
+        self.assertIn("0 valid, 0 invalid", out)
+        self.assertIn("2 write artifact(s)", out)
+        self.assertLess(out.index(".draft-x"), out.index(".transition-x.lock"))
+        self.assertNotIn("INVALID", out)
+        self.assertNotIn("task-bad", out)
+        self.assertIn("worker status is unknown", out)
+        for name in names:
+            self.assertEqual((store / name / "task-bad.json").read_text(), "private")
+
+    def test_doctor_rejects_symlinks_without_validating_their_targets(self):
+        self.call("init")
+        self.add("link")
+        store = self.root / ".dots-workspace"
+        record = store / "task-link.json"
+        target = self.root.parent / "outside.json"
+        record.rename(target)
+        data = target.read_bytes()
+        try:
+            record.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(str(exc))
+        (store / ".draft-link").symlink_to(target)
+        err = self.call("doctor", ok=False).stderr
+        self.assertIn("0 valid, 1 invalid", err)
+        self.assertIn("not a regular workspace file", err)
+        self.assertIn(".draft-link", err)
+        self.assertTrue(record.is_symlink())
+        self.assertEqual(target.read_bytes(), data)
+        marker = store / "workspace.json"
+        outside_marker = self.root.parent / "marker"
+        marker.rename(outside_marker)
+        marker.symlink_to(outside_marker)
+        self.assertIn("not a regular workspace file", self.call("doctor", ok=False).stderr)
+
+    def test_doctor_escapes_control_characters(self):
+        self.call("init")
+        store = self.root / ".dots-workspace"
+        name = "task-evil\nname.json"
+        try:
+            (store / name).write_text("broken")
+        except OSError as exc:
+            self.skipTest(str(exc))
+        err = self.call("doctor", ok=False).stderr
+        self.assertIn(json.dumps(name), err)
+        self.assertNotIn(name, err)
+
     def test_trial_results_and_pending_filter(self):
         self.call("init")
         self.add("t")
