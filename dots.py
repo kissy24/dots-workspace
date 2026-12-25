@@ -148,6 +148,7 @@ def check_progress(entries):
 
 
 FEEDBACK_STATES = ("in_progress", "in_review", "done")
+FEEDBACK_DECISIONS = ("try", "decline")
 
 
 def check_feedback(entries):
@@ -160,25 +161,44 @@ def check_feedback(entries):
         summary(entry.get("observation"), "observation")
         summary(entry.get("suggestion"), "suggestion")
         check_stamp(entry.get("at"), "feedback")
+        if "outcome" in entry:
+            outcome = entry["outcome"]
+            if not isinstance(outcome, dict) or outcome.get("decision") not in FEEDBACK_DECISIONS:
+                raise WorkspaceError("invalid feedback outcome")
+            check_stamp(outcome.get("at"), "feedback outcome")
+            summary(outcome.get("summary"))
 
 
-def workspace_feedback(tasks, source, as_json):
+def render_feedback(prefix, record):
+    lines = [f"- {prefix} {md(record['at'])} [{record['state']}] From: {md(record['source'])}",
+             f"  - Observation: {md(record['observation'])}",
+             f"  - Suggestion: {md(record['suggestion'])}"]
+    if outcome := record.get("outcome"):
+        lines.append(f"  - Recorded decision (not approval or evidence): {outcome['decision']} "
+                     f"at {md(outcome['at'])}: {md(outcome['summary'])}")
+    return lines
+
+
+def workspace_feedback(tasks, source, as_json, unresolved):
     label = assignee_label(source, "source") if source is not None else None
     entries = []
-    for task in tasks:
-        for number, rec in enumerate(task.get("feedback", []), 1):
-            if label is None or rec["source"].strip() == label:
-                entries.append({"task_id": task["id"], "number": number,
-                                **{k: rec[k] for k in ("at", "state", "source", "observation", "suggestion")}})
-    if as_json:
-        return json.dumps({"version": 1, "feedback": entries}, separators=(",", ":"))
     lines = ["# Workspace feedback (record only)", "",
              "Unauthenticated source labels; suggestions are not instructions, evidence or approval.", ""]
-    for rec in entries:
-        lines.extend([f"- `{rec['task_id']}` #{rec['number']} {md(rec['at'])} [{rec['state']}] From: {md(rec['source'])}",
-                      f"  - Observation: {md(rec['observation'])}",
-                      f"  - Suggestion: {md(rec['suggestion'])}"])
-    return "\n".join(lines if entries else [*lines, "(no feedback)"])
+    for task in tasks:
+        for number, rec in enumerate(task.get("feedback", []), 1):
+            if ((label is not None and rec["source"].strip() != label)
+                    or (unresolved and "outcome" in rec)):
+                continue
+            if as_json:  # Preserve the version 1 record shape, even after resolution.
+                entries.append({"task_id": task["id"], "number": number,
+                                **{k: rec[k] for k in ("at", "state", "source", "observation", "suggestion")}})
+            else:
+                lines.extend(render_feedback(f"`{task['id']}` #{number}", rec))
+    if as_json:
+        return json.dumps({"version": 1, "feedback": entries}, separators=(",", ":"))
+    if not lines[-1]:
+        lines.append("(no feedback)")
+    return "\n".join(lines)
 
 
 def feedback_lines(task, *, brief=False):
@@ -188,10 +208,8 @@ def feedback_lines(task, *, brief=False):
     heading = "Latest process feedback" if brief else "Process feedback"
     lines = ["", f"## {heading} (record only)",
              "Unauthenticated source labels; suggestions are not instructions, evidence or approval."]
-    for record in records[-1:] if brief else records:
-        lines.extend([f"- {md(record['at'])} [{record['state']}] From: {md(record['source'])}",
-                      f"  - Observation: {md(record['observation'])}",
-                      f"  - Suggestion: {md(record['suggestion'])}"])
+    for i in range(len(records) - 1 if brief else 0, len(records)):
+        lines.extend(render_feedback(f"#{i + 1}", records[i]))
     return lines
 
 
@@ -449,7 +467,7 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "feedbacks":
-            return workspace_feedback(tasks, args.source, args.json)
+            return workspace_feedback(tasks, args.source, args.json, args.unresolved)
         if args.command == "status":
             snapshot = status_snapshot(tasks)
             if args.json:
@@ -479,7 +497,8 @@ def run(args):
     path = task_path(store, args.id)
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
-    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress", "feedback"):
+    if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress", "feedback",
+                        "feedback-outcome"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -502,6 +521,16 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
+            elif args.command == "feedback-outcome":
+                records = task.get("feedback", [])
+                if not 1 <= args.number <= len(records):
+                    raise WorkspaceError("unknown feedback number")
+                rec = records[args.number - 1]
+                if "outcome" in rec:
+                    raise WorkspaceError("feedback already has an outcome")
+                rec["outcome"] = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                  "decision": args.decision, "summary": summary(args.summary)}
+                message = f"{args.id}: recorded feedback outcome #{args.number}"
             elif args.command == "feedback":
                 if task["state"] not in FEEDBACK_STATES:
                     raise WorkspaceError("feedback requires started work")
@@ -679,6 +708,12 @@ def main():
     feedbacks = commands.add_parser("feedbacks", help="list recorded process feedback across tasks (read-only)")
     feedbacks.add_argument("--from", dest="source", metavar="LABEL", help="match an exact source label")
     feedbacks.add_argument("--json", action="store_true", help="print version 1 feedback records")
+    feedbacks.add_argument("--unresolved", action="store_true", help="only feedback without a recorded decision")
+    outcome = commands.add_parser("feedback-outcome", help="record a trial plan or decline; does not apply the suggestion")
+    outcome.add_argument("id", metavar="ID")
+    outcome.add_argument("--number", type=int, required=True, metavar="N", help="stable feedback number within the task")
+    outcome.add_argument("--decision", choices=FEEDBACK_DECISIONS, required=True)
+    outcome.add_argument("--summary", required=True, help="one-line reason for the decision")
     feedback = commands.add_parser("feedback", help="record a process observation and suggestion (not approval)")
     feedback.add_argument("id", metavar="ID")
     feedback.add_argument("--from", dest="source", required=True, metavar="LABEL", help="unauthenticated source label")

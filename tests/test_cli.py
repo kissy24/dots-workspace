@@ -42,6 +42,78 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_feedback_outcome_preserves_state_and_json_contract(self):
+        self.call("init")
+        self.add("t")
+        self.call("claim", "t", "--executor", "w")
+        for name in ("one", "two", "one"):
+            self.call("feedback", "t", "--from", name, "--observation", "obs", "--suggestion", "idea")
+        self.call("release", "t", "--executor", "w")
+        baseline = self.call("feedbacks", "--json").stdout
+        snapshot = self.call("inspect", "t", "--json").stdout
+        cmd = ("feedback-outcome", "t", "--number")
+        self.call(*cmd, "1", "--decision", "decline", "--summary", "out of scope")
+        self.assertEqual(self.call("inspect", "t", "--json").stdout, snapshot)
+        for state in ("in_progress", "in_review", "done"):
+            self.call("transition", "t", state)
+        self.call(*cmd, "3", "--decision", "try", "--summary", "try <small>")
+        self.assertEqual(baseline, self.call("feedbacks", "--json").stdout)
+        def pending(*flags):
+            return json.loads(self.call("feedbacks", "--unresolved", "--json", *flags).stdout)["feedback"]
+        self.assertEqual(pending(), [json.loads(baseline)["feedback"][1]])
+        self.assertEqual(pending("--from", "one"), [])
+        for view in (self.call("handoff", "t", "--brief").stdout, self.call("feedbacks").stdout):
+            self.assertIn("#3", view)
+            self.assertIn("try &lt;small&gt;", view)
+        self.assertNotIn("out of scope", self.call("handoff", "t", "--brief").stdout)
+        self.assertIn("out of scope", self.call("handoff", "t").stdout)
+
+    def test_feedback_outcome_invalid_or_busy_leaves_record_intact(self):
+        self.call("init")
+        self.add("t")
+        cmd = ("feedback-outcome", "t")
+        self.call(*cmd, "--number", "1", "--decision", "try", "--summary", "later", ok=False)
+        self.call("transition", "t", "in_progress")
+        self.call("feedback", "t", "--from", "r", "--observation", "obs", "--suggestion", "idea")
+        path = self.root / ".dots-workspace/task-t.json"
+        original = path.read_bytes()
+        for n, d, msg in ((0, "try", "ok"), (2, "try", "ok"), (-1, "decline", "ok"),
+                          (1, "apply", "ok"), (1, "try", "  "), (1, "try", "A" * 1001)):
+            self.call(*cmd, "--number", str(n), "--decision", d, "--summary", msg, ok=False)
+        self.call(*cmd, "--number", "1", "--decision", "try", ok=False)
+        lock = path.parent / ".transition-t.lock"
+        lock.mkdir()
+        self.assertIn("busy", self.call(*cmd, "--number", "1", "--decision", "try",
+                                        "--summary", "reason", ok=False).stderr)
+        lock.rmdir()
+        self.assertEqual(path.read_bytes(), original)
+        for invalid in (None, {"decision": "apply"}, {"decision": "try", "at": "yesterday", "summary": "why"}):
+            task = json.loads(original)
+            task["feedback"][0]["outcome"] = invalid
+            path.write_text(json.dumps(task))
+            self.call("feedbacks", "--json", ok=False)
+
+    def test_feedback_outcome_competing_writers_cannot_replace_decision(self):
+        self.call("init")
+        self.add("t")
+        self.call("transition", "t", "in_progress")
+        self.call("feedback", "t", "--from", "r", "--observation", "obs", "--suggestion", "idea")
+        cmd = ("feedback-outcome", "t", "--number", "1", "--decision", "try", "--summary")
+        def attempt(i):
+            return subprocess.run([sys.executable, str(CLI), "-w", str(self.root), *cmd, str(i)],
+                                  capture_output=True, text=True, timeout=10)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(attempt, range(4)))
+        wins = [i for i, res in enumerate(results) if res.returncode == 0]
+        self.assertEqual(len(wins), 1)
+        path = self.root / ".dots-workspace/task-t.json"
+        saved = path.read_bytes()
+        outcome = json.loads(saved)["feedback"][0]["outcome"]
+        self.assertEqual(outcome["summary"], str(wins[0]))
+        self.assertRegex(outcome["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIn("already", self.call(*cmd, "new", ok=False).stderr)
+        self.assertEqual(path.read_bytes(), saved)
+
     def test_feedbacks_sorted_filtered_historical_records(self):
         self.call("init")
         for key in ("z", "a", "legacy"):

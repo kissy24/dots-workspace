@@ -157,6 +157,11 @@ python3 dots.py -w "$WS" decision empty-list --answer "短い方を使用" --num
 
 `feedbacks` は返却・完了済みを含む全タスクの記録を、タスクID順・追記順で表示します。たとえば `feedbacks --from reviewer --json` で出所ラベルが完全一致する記録だけを取得できます。番号は絞り込み前のタスク内連番、状態は記録時点のものです。JSON は `{"version":1,"feedback":[...]}` で、各項目は `task_id, number, at, state, source, observation, suggestion`。該当なしは空配列です。読み取り専用で、提案は指示・承認ではありません。
 
+採否を残す例：`feedback-outcome empty-list --number 1 --decision try --summary "次の表示変更で試す"`。
+`try` は試す予定、`decline` は見送りです。完了・返却後も記録できますが、同じ番号には一度だけです。提案の実行・承認・効果の検証は行いません。
+理由とUTC記録時刻は `feedbacks` のテキスト表示と `handoff`（短縮版は最新の提案のみ）で確認できます。
+`feedbacks --unresolved` は未判断だけを元の番号で表示し、`--from`・`--json` と併用できます。JSON v1 の項目は従来どおりで採否や理由を含みません。
+
 ## 開発
 
 ```sh
