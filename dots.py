@@ -149,6 +149,7 @@ def check_progress(entries):
 
 FEEDBACK_STATES = ("in_progress", "in_review", "done")
 FEEDBACK_DECISIONS = ("try", "decline")
+TRIAL_RESULTS = ("helped", "not-helped", "inconclusive")
 
 
 def check_feedback(entries):
@@ -167,6 +168,13 @@ def check_feedback(entries):
                 raise WorkspaceError("invalid feedback outcome")
             check_stamp(outcome.get("at"), "feedback outcome")
             summary(outcome.get("summary"))
+            if "trial" in outcome:
+                trial = outcome["trial"]
+                if (outcome["decision"] != "try" or not isinstance(trial, dict)
+                        or trial.get("result") not in TRIAL_RESULTS):
+                    raise WorkspaceError("invalid feedback trial result")
+                check_stamp(trial.get("at"), "feedback trial")
+                summary(trial.get("summary"))
 
 
 def render_feedback(prefix, record):
@@ -176,10 +184,18 @@ def render_feedback(prefix, record):
     if outcome := record.get("outcome"):
         lines.append(f"  - Recorded decision (not approval or evidence): {outcome['decision']} "
                      f"at {md(outcome['at'])}: {md(outcome['summary'])}")
+        if trial := outcome.get("trial"):
+            lines.append(f"  - Recorded trial result (self-reported, not verification): {trial['result']} "
+                         f"at {md(trial['at'])}: {md(trial['summary'])}")
     return lines
 
 
-def workspace_feedback(tasks, source, as_json, unresolved):
+def awaiting_result(record):
+    outcome = record.get("outcome", {})
+    return outcome.get("decision") == "try" and "trial" not in outcome
+
+
+def workspace_feedback(tasks, source, as_json, unresolved, awaiting):
     label = assignee_label(source, "source") if source is not None else None
     entries = []
     lines = ["# Workspace feedback (record only)", "",
@@ -187,7 +203,7 @@ def workspace_feedback(tasks, source, as_json, unresolved):
     for task in tasks:
         for number, rec in enumerate(task.get("feedback", []), 1):
             if ((label is not None and rec["source"].strip() != label)
-                    or (unresolved and "outcome" in rec)):
+                    or (unresolved and "outcome" in rec) or (awaiting and not awaiting_result(rec))):
                 continue
             if as_json:  # Preserve the version 1 record shape, even after resolution.
                 entries.append({"task_id": task["id"], "number": number,
@@ -467,7 +483,7 @@ def run(args):
                  if p.name.startswith("task-") and p.suffix == ".json"]
         tasks.sort(key=lambda t: t["id"])
         if args.command == "feedbacks":
-            return workspace_feedback(tasks, args.source, args.json, args.unresolved)
+            return workspace_feedback(tasks, args.source, args.json, args.unresolved, args.awaiting_result)
         if args.command == "status":
             snapshot = status_snapshot(tasks)
             if args.json:
@@ -498,7 +514,7 @@ def run(args):
     if not path.exists() and not path.is_symlink():
         raise WorkspaceError(f"unknown task: {args.id}")
     if args.command in ("transition", "evidence", "review", "assign", "claim", "release", "decision", "progress", "feedback",
-                        "feedback-outcome"):
+                        "feedback-outcome", "feedback-result"):
         # Lock a stable name, not the JSON inode which is replaced on write.
         lock = store / f".transition-{args.id}.lock"
         try:
@@ -521,16 +537,22 @@ def run(args):
                 else:
                     labels[args.role] = assignee_label(args.name)
                     message = f"{args.id}: {args.role} assigned"
-            elif args.command == "feedback-outcome":
+            elif args.command in ("feedback-outcome", "feedback-result"):
                 records = task.get("feedback", [])
                 if not 1 <= args.number <= len(records):
                     raise WorkspaceError("unknown feedback number")
                 rec = records[args.number - 1]
-                if "outcome" in rec:
-                    raise WorkspaceError("feedback already has an outcome")
-                rec["outcome"] = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                  "decision": args.decision, "summary": summary(args.summary)}
-                message = f"{args.id}: recorded feedback outcome #{args.number}"
+                stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if args.command == "feedback-result":
+                    if not awaiting_result(rec):
+                        raise WorkspaceError("requires a try decision without a recorded result")
+                    rec["outcome"]["trial"] = {"at": stamp, "result": args.result, "summary": summary(args.summary)}
+                    message = f"{args.id}: recorded trial result #{args.number}"
+                else:
+                    if "outcome" in rec:
+                        raise WorkspaceError("feedback already has an outcome")
+                    rec["outcome"] = {"at": stamp, "decision": args.decision, "summary": summary(args.summary)}
+                    message = f"{args.id}: recorded feedback outcome #{args.number}"
             elif args.command == "feedback":
                 if task["state"] not in FEEDBACK_STATES:
                     raise WorkspaceError("feedback requires started work")
@@ -708,12 +730,19 @@ def main():
     feedbacks = commands.add_parser("feedbacks", help="list recorded process feedback across tasks (read-only)")
     feedbacks.add_argument("--from", dest="source", metavar="LABEL", help="match an exact source label")
     feedbacks.add_argument("--json", action="store_true", help="print version 1 feedback records")
-    feedbacks.add_argument("--unresolved", action="store_true", help="only feedback without a recorded decision")
+    pending = feedbacks.add_mutually_exclusive_group()
+    pending.add_argument("--awaiting-result", action="store_true", help="only planned trials without a recorded assessment")
+    pending.add_argument("--unresolved", action="store_true", help="only feedback without a recorded decision")
     outcome = commands.add_parser("feedback-outcome", help="record a trial plan or decline; does not apply the suggestion")
     outcome.add_argument("id", metavar="ID")
     outcome.add_argument("--number", type=int, required=True, metavar="N", help="stable feedback number within the task")
     outcome.add_argument("--decision", choices=FEEDBACK_DECISIONS, required=True)
     outcome.add_argument("--summary", required=True, help="one-line reason for the decision")
+    trial = commands.add_parser("feedback-result", help="record one self-reported trial result; runs no experiment")
+    trial.add_argument("id", metavar="ID")
+    trial.add_argument("--number", type=int, required=True, metavar="N", help="number of feedback with a try decision")
+    trial.add_argument("--result", choices=TRIAL_RESULTS, required=True)
+    trial.add_argument("--summary", required=True, help="observed effect of the trial (one line)")
     feedback = commands.add_parser("feedback", help="record a process observation and suggestion (not approval)")
     feedback.add_argument("id", metavar="ID")
     feedback.add_argument("--from", dest="source", required=True, metavar="LABEL", help="unauthenticated source label")

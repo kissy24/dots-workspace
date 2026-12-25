@@ -162,6 +162,10 @@ python3 dots.py -w "$WS" decision empty-list --answer "短い方を使用" --num
 理由とUTC記録時刻は `feedbacks` のテキスト表示と `handoff`（短縮版は最新の提案のみ）で確認できます。
 `feedbacks --unresolved` は未判断だけを元の番号で表示し、`--from`・`--json` と併用できます。JSON v1 の項目は従来どおりで採否や理由を含みません。
 
+試した後は `feedback-result empty-list --number 1 --result helped --summary "修正直後に欠けたケースを発見できた"` のように結果を記録します。
+`helped`（効果あり）、`not-helped`（効果なし）、`inconclusive`（判断できず）から選びます。記録できるのは `try` を選んだ提案に1回だけです。自己申告の記録であり、自動計測やコードの正しさの検証ではありません。
+`feedbacks --awaiting-result` は試す予定のまま結果がない提案だけを表示します。`--from`・`--json` と併用できますが、`--unresolved` とは併用できません。結果と理由はテキスト表示・引き継ぎで確認でき、JSON v1 の形式は変わりません。
+
 ## 開発
 
 ```sh

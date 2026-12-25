@@ -42,6 +42,81 @@ class WorkspaceCLI(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
         return p.stdout
 
+    def test_trial_results_and_pending_filter(self):
+        self.call("init")
+        self.add("t")
+        self.call("claim", "t", "--executor", "worker")
+        for source in ("A", "B", "A", "B", "A"):
+            self.call("feedback", "t", "--from", source, "--observation", "obs", "--suggestion", "idea")
+        self.call("release", "t", "--executor", "worker")
+        for n, decision in ((1, "try"), (2, "try"), (4, "decline"), (5, "try")):
+            self.call("feedback-outcome", "t", "--number", str(n), "--decision", decision, "--summary", "why")
+        def selected(*flags):
+            return [r["number"] for r in json.loads(self.call("feedbacks", "--json", *flags).stdout)["feedback"]]
+        self.assertEqual(selected("--awaiting-result", "--from", " A "), [1, 5])
+        self.assertEqual(selected("--unresolved"), [3])
+        self.call("feedbacks", "--awaiting-result", "--unresolved", ok=False)
+        baseline = self.call("feedbacks", "--json").stdout
+        result = ("feedback-result", "t", "--number")
+        self.call(*result, "1", "--result", "helped", "--summary", "fewer corrections")
+        self.assertEqual(json.loads(self.call("inspect", "t", "--json").stdout)["task"]["state"], "ready")
+        for state in ("in_progress", "in_review", "done"):
+            self.call("transition", "t", state)
+        snapshot = self.call("inspect", "t", "--json").stdout
+        self.call(*result, "2", "--result", "not-helped", "--summary", "unchanged")
+        self.call(*result, "5", "--result", "inconclusive", "--summary", "sample <small>")
+        self.assertEqual(selected("--awaiting-result"), [])
+        self.assertEqual(baseline, self.call("feedbacks", "--json").stdout)
+        self.assertEqual(snapshot, self.call("inspect", "t", "--json").stdout)
+        for command in (("feedbacks",), ("handoff", "t"), ("handoff", "t", "--brief")):
+            output = self.call(*command).stdout
+            self.assertIn("inconclusive", output)
+            self.assertIn("sample &lt;small&gt;", output)
+            if "--brief" not in command:
+                self.assertIn("fewer corrections", output)
+                self.assertIn("not-helped", output)
+
+    def test_trial_result_validation_and_single_writer(self):
+        self.call("init")
+        self.add("t")
+        self.call("claim", "t", "--executor", "w")
+        for i in range(3):
+            self.call("feedback", "t", "--from", "r", "--observation", "obs", "--suggestion", "idea")
+        self.call("feedback-outcome", "t", "--number", "2", "--decision", "decline", "--summary", "no")
+        self.call("feedback-outcome", "t", "--number", "3", "--decision", "try", "--summary", "yes")
+        path = self.root / ".dots-workspace/task-t.json"
+        original = path.read_bytes()
+        command = ("feedback-result", "t", "--number")
+        for n, result, message in ((0, "helped", "ok"), (4, "helped", "ok"), (1, "helped", "ok"),
+                                   (2, "helped", "ok"), (3, "other", "ok"), (3, "helped", "  ")):
+            self.call(*command, str(n), "--result", result, "--summary", message, ok=False)
+        cmd = (*command, "3", "--result", "helped", "--summary")
+        lock = path.parent / ".transition-t.lock"
+        lock.mkdir()
+        self.assertIn("busy", self.call(*cmd, "test", ok=False).stderr)
+        lock.rmdir()
+        self.assertEqual(path.read_bytes(), original)
+        def attempt(i):
+            return subprocess.run([sys.executable, str(CLI), "-w", str(self.root), *cmd, str(i)],
+                                  capture_output=True, text=True, timeout=10)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            responses = list(pool.map(attempt, range(4)))
+        winners = [i for i, r in enumerate(responses) if r.returncode == 0]
+        self.assertEqual(len(winners), 1)
+        saved = path.read_bytes()
+        data = json.loads(saved)
+        trial = data["feedback"][2]["outcome"].pop("trial")
+        self.assertEqual(data, json.loads(original))
+        self.assertEqual(trial["summary"], str(winners[0]))
+        self.assertRegex(trial["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.call(*cmd, "replacement", ok=False)
+        self.assertEqual(path.read_bytes(), saved)
+        for i, bad in ((1, trial), (2, None), (2, {**trial, "at": "now"}), (2, {**trial, "result": "invalid"})):
+            corrupt = json.loads(original)
+            corrupt["feedback"][i]["outcome"]["trial"] = bad
+            path.write_text(json.dumps(corrupt))
+            self.call("feedbacks", "--awaiting-result", "--json", ok=False)
+
     def test_feedback_outcome_preserves_state_and_json_contract(self):
         self.call("init")
         self.add("t")
