@@ -59,24 +59,34 @@ def criteria(values):
 def publish_json(path, value, *, replace=False):
     # The temporary file is complete before the final name appears. link() is
     # exclusive: a concurrent add can never replace an existing task.
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".draft-", delete=False,
-                                     mode="w", encoding="utf-8") as temp:
-        tmp = Path(temp.name)
-        try:
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".draft-", delete=False,
+                                       mode="w", encoding="utf-8")
+    tmp = Path(temp.name)
+    try:
+        with temp:
             json.dump(value, temp, ensure_ascii=False, indent=2)
             temp.write("\n")
             temp.flush()
             os.fsync(temp.fileno())
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    try:
         if replace:
             os.replace(tmp, path)
-        else:
-            os.link(tmp, path)
-    finally:
+            return  # The rename consumed the draft name.
+        os.link(tmp, path)
+    except BaseException as failure:
+        if not temp.closed:
+            raise WorkspaceError(f"{failure}; open draft retained: {tmp.name}") from failure
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup:
+            raise WorkspaceError(f"{failure}; cannot remove draft {tmp.name}: {cleanup}") from failure
+        raise
+
+    # The hard link already published the target. Never roll it back or report
+    # a cleanup problem as if the caller should retry the original operation.
+    try:
         tmp.unlink(missing_ok=True)
+    except OSError as cleanup:
+        raise WorkspaceError(f"{path.name} published; cannot remove draft {tmp.name}: {cleanup}") from cleanup
 
 
 def read_json(path):
